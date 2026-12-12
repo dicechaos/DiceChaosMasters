@@ -28,16 +28,16 @@
 
 ## Download & Install
 
-Grab the latest **Public Beta (`v1.0.0-beta.4`)** installers or portable packages from **[GitHub Releases](https://github.com/dicechaos/DiceChaosMasters/releases)**:
+Grab the latest **Public Beta (`v1.0.0-beta.5`)** installers or portable packages from **[GitHub Releases](https://github.com/dicechaos/DiceChaosMasters/releases)**:
 
 - **Windows (x64):**
-  - `dice-chaos-masters-1.0.0-beta.4-setup.exe` *(NSIS installer with Start Menu & Desktop shortcuts)*
-  - `dice-chaos-masters-1.0.0-beta.4-win-x64-portable.zip` *(Extract anywhere and run `DiceChaosMasters.exe`)*
+  - `dice-chaos-masters-1.0.0-beta.5-setup.exe` *(NSIS installer with Start Menu, Desktop shortcuts & built-in GitHub auto-updates)*
+  - `dice-chaos-masters-1.0.0-beta.5-win-x64-portable.zip` *(Extract anywhere and run `DiceChaosMasters.exe`)*
 - **macOS (Apple Silicon & Intel):**
-  - `dice-chaos-masters-1.0.0-beta.4-arm64.dmg` / `dice-chaos-masters-1.0.0-beta.4-x64.dmg` *(Disk image installers)*
-  - `dice-chaos-masters-1.0.0-beta.4-mac-arm64.zip` / `dice-chaos-masters-1.0.0-beta.4-mac-x64.zip` *(Portable macOS bundles)*
+  - `dice-chaos-masters-1.0.0-beta.5-arm64.dmg` / `dice-chaos-masters-1.0.0-beta.5-x64.dmg` *(Disk image installers)*
+  - `dice-chaos-masters-1.0.0-beta.5-mac-arm64.zip` / `dice-chaos-masters-1.0.0-beta.5-mac-x64.zip` *(Portable macOS bundles)*
 - **Linux (x64):**
-  - `dice-chaos-masters-1.0.0-beta.4.AppImage` or `dice-chaos-masters_1.0.0-beta.4_amd64.deb`
+  - `dice-chaos-masters-1.0.0-beta.5.AppImage` *(Portable AppImage with built-in GitHub auto-updates)* or `dice-chaos-masters_1.0.0-beta.5_amd64.deb`
 
 > **Windows SmartScreen / macOS Gatekeeper Note:** Because Public Beta builds are not yet signed with a commercial EV certificate:
 > - **Windows:** If *"Windows protected your PC"* appears on first launch, click **More info** -> **Run anyway**.
@@ -74,6 +74,7 @@ Grab the latest **Public Beta (`v1.0.0-beta.4`)** installers or portable package
 - **Midnight-Sapphire Dark & Daylight Light Themes:** Matches the Dice Chaos Suite palette via adaptive `light-dark()` tokens with automatic system preference sync.
 - **4 3D Resin Material Presets:** Preview masters in **Master Grey**, **Arcane Sapphire**, **Cure Clear**, and **Obsidian** shaders with responsive `Fit (F)` camera framing and distraction-free `Focus (\)` mode.
 - **50-Step Coalesced Undo/Redo & Auto-Save:** Smooth slider edits coalesce into clean 50-step Undo/Redo history (`Ctrl+Z` / `Ctrl+Y`), backed by atomic `.dcproj` Save / Save As / debounced Auto-Save, unsaved-changes quit protection, window drag-and-drop (`.dcproj`, `.ttf`, `.otf`, `.svg`), and an interactive **5-Step Maker Tour**.
+- **Built-In GitHub Auto-Updater:** Quietly checks GitHub Releases on launch (with opt-out toggle and on-demand checks from `⋯` -> **Check for Updates…** or the footer version pill), supports SHA-512-verified differential in-app self-updates on Windows NSIS and Linux AppImage with unsaved-project save-before-restart protection, and provides 1-click platform-matched downloads for Windows Portable, Linux `.deb`, and macOS.
 
 ---
 
