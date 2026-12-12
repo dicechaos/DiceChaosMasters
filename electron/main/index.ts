@@ -3,6 +3,8 @@ import { electronApp, is, optimizer } from '@electron-toolkit/utils';
 import { existsSync, mkdirSync, promises as fs } from 'fs';
 import { homedir } from 'os';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'path';
+import type { UpdaterPreferencesPatch } from '../../src/types/desktop';
+import { StudioUpdaterController } from './updater';
 
 interface DirtyState {
   isDirty: boolean;
@@ -14,6 +16,26 @@ const allowedFontPaths = new Set<string>();
 const knownProjectPaths = new Set<string>();
 const dirtyByContentsId = new Map<number, DirtyState>();
 const forceCloseIds = new Set<number>();
+let updaterController: StudioUpdaterController | null = null;
+
+function hasDirtyWindows(): boolean {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    if (dirtyByContentsId.get(win.webContents.id)?.isDirty) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function prepareForceCloseAllWindows(): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    const wcId = win.webContents.id;
+    forceCloseIds.add(wcId);
+    dirtyByContentsId.delete(wcId);
+  }
+}
 
 function toBuffer(payload: unknown): Buffer {
   if (Buffer.isBuffer(payload)) {
@@ -184,6 +206,7 @@ function createWindow(): BrowserWindow {
 
   mainWindow.on('ready-to-show', () => {
     mainWindow.show();
+    updaterController?.scheduleStartupCheck();
   });
 
   mainWindow.on('close', (event) => {
@@ -505,6 +528,41 @@ function registerIpcHandlers(): void {
     }
     return false;
   });
+
+  ipcMain.handle('updater:getState', async () => {
+    if (!updaterController) {
+      throw new Error('Updater controller is not initialized.');
+    }
+    return updaterController.getState();
+  });
+
+  ipcMain.handle('updater:check', async (_event, manual?: boolean) => {
+    if (!updaterController) {
+      throw new Error('Updater controller is not initialized.');
+    }
+    return updaterController.checkForUpdates(Boolean(manual));
+  });
+
+  ipcMain.handle('updater:download', async () => {
+    if (!updaterController) {
+      return { ok: false, error: 'Updater controller is not initialized.' };
+    }
+    return updaterController.downloadUpdate();
+  });
+
+  ipcMain.handle('updater:installNow', async (_event, options?: { bypassDirtyGuard?: boolean }) => {
+    if (!updaterController) {
+      return { ok: false, reason: 'not-initialized' };
+    }
+    return updaterController.installNow(options);
+  });
+
+  ipcMain.handle('updater:setPreferences', async (_event, patch: UpdaterPreferencesPatch) => {
+    if (!updaterController) {
+      throw new Error('Updater controller is not initialized.');
+    }
+    return updaterController.setPreferences(patch ?? {});
+  });
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -524,6 +582,11 @@ if (!gotSingleInstanceLock) {
 
     app.on('browser-window-created', (_, window) => {
       optimizer.watchWindowShortcuts(window);
+    });
+
+    updaterController = new StudioUpdaterController({
+      hasDirtyWindows,
+      prepareForceCloseAllWindows,
     });
 
     registerIpcHandlers();

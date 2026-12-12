@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BundleExportFile, DesktopBridgeAPI, DesktopFontInfo } from '../../src/types/desktop';
+import type {
+  BundleExportFile,
+  DesktopBridgeAPI,
+  DesktopFontInfo,
+  UpdaterPreferencesPatch,
+  UpdateStateSnapshot,
+} from '../../src/types/desktop';
 
 const api: DesktopBridgeAPI = {
   platform: process.platform,
@@ -34,6 +40,27 @@ const api: DesktopBridgeAPI = {
   },
   shell: {
     openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
+  },
+  updater: {
+    getState: () => ipcRenderer.invoke('updater:getState') as Promise<UpdateStateSnapshot>,
+    checkForUpdates: (manual?: boolean) =>
+      ipcRenderer.invoke('updater:check', Boolean(manual)) as Promise<UpdateStateSnapshot>,
+    downloadUpdate: () =>
+      ipcRenderer.invoke('updater:download') as Promise<{ ok: boolean; error?: string }>,
+    installNow: (options?: { bypassDirtyGuard?: boolean }) =>
+      ipcRenderer.invoke('updater:installNow', options) as Promise<{
+        ok: boolean;
+        reason?: string;
+      }>,
+    setPreferences: (patch: UpdaterPreferencesPatch) =>
+      ipcRenderer.invoke('updater:setPreferences', patch) as Promise<UpdateStateSnapshot>,
+    onStateChange: (cb: (state: UpdateStateSnapshot) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: UpdateStateSnapshot) => cb(state);
+      ipcRenderer.on('updater:state-changed', listener);
+      return () => {
+        ipcRenderer.removeListener('updater:state-changed', listener);
+      };
+    },
   },
 };
 

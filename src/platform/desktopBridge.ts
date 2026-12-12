@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import type { UpdaterPreferencesPatch, UpdateStateSnapshot } from '../types/desktop';
 import type { FontEntry } from '../types/dice';
 
 const inMemoryFontCache = new Map<string, ArrayBuffer>();
@@ -161,6 +162,56 @@ export function confirmQuitClean(): void {
   if (window.api) {
     window.api.project.confirmQuitClean();
   }
+}
+
+export async function getUpdaterState(): Promise<UpdateStateSnapshot | null> {
+  if (hasDesktopApi() && window.api?.updater) {
+    try {
+      return await window.api.updater.getState();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function checkForAppUpdates(manual = true): Promise<UpdateStateSnapshot | null> {
+  if (hasDesktopApi() && window.api?.updater) {
+    return window.api.updater.checkForUpdates(manual);
+  }
+  return null;
+}
+
+export async function downloadAppUpdate(): Promise<{ ok: boolean; error?: string }> {
+  if (hasDesktopApi() && window.api?.updater) {
+    return window.api.updater.downloadUpdate();
+  }
+  return { ok: false, error: 'In-app updates are available in the desktop app.' };
+}
+
+export async function installAppUpdateNow(options?: {
+  bypassDirtyGuard?: boolean;
+}): Promise<{ ok: boolean; reason?: string }> {
+  if (hasDesktopApi() && window.api?.updater) {
+    return window.api.updater.installNow(options);
+  }
+  return { ok: false, reason: 'unavailable' };
+}
+
+export async function setUpdaterPreferences(
+  patch: UpdaterPreferencesPatch,
+): Promise<UpdateStateSnapshot | null> {
+  if (hasDesktopApi() && window.api?.updater) {
+    return window.api.updater.setPreferences(patch);
+  }
+  return null;
+}
+
+export function subscribeUpdaterState(cb: (state: UpdateStateSnapshot) => void): () => void {
+  if (hasDesktopApi() && window.api?.updater) {
+    return window.api.updater.onStateChange(cb);
+  }
+  return () => {};
 }
 
 export interface BundleExportResult {

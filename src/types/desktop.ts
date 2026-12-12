@@ -10,6 +10,57 @@ export interface BundleExportFile {
   bytes: Uint8Array;
 }
 
+export type UpdaterInstallMode =
+  | 'nsis'
+  | 'portable'
+  | 'appimage'
+  | 'deb'
+  | 'mac-signed'
+  | 'mac-unsigned'
+  | 'dev';
+
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'not-available'
+  | 'error';
+
+export interface UpdateProgressInfo {
+  percent: number;
+  transferred: number;
+  total: number;
+  bytesPerSecond: number;
+}
+
+export interface UpdateStateSnapshot {
+  status: UpdateStatus;
+  currentVersion: string;
+  installMode: UpdaterInstallMode;
+  canAutoInstall: boolean;
+  includePrereleases: boolean;
+  isPrereleaseBuild: boolean;
+  checkOnStartup: boolean;
+  availableVersion?: string;
+  releaseName?: string;
+  releaseDate?: string;
+  releaseUrl?: string;
+  manualDownloadUrl?: string;
+  manualDownloadLabel?: string;
+  releaseNotes: string[];
+  downloadProgress?: UpdateProgressInfo;
+  lastCheckedAt?: string;
+  errorMessage?: string;
+  isManualCheck: boolean;
+}
+
+export interface UpdaterPreferencesPatch {
+  checkOnStartup?: boolean;
+  includePrereleases?: boolean;
+}
+
 export interface DesktopBridgeAPI {
   platform: string;
   isDesktop: boolean;
@@ -55,5 +106,15 @@ export interface DesktopBridgeAPI {
   };
   shell: {
     openExternal: (url: string) => Promise<boolean>;
+  };
+  updater: {
+    getState: () => Promise<UpdateStateSnapshot>;
+    checkForUpdates: (manual?: boolean) => Promise<UpdateStateSnapshot>;
+    downloadUpdate: () => Promise<{ ok: boolean; error?: string }>;
+    installNow: (options?: {
+      bypassDirtyGuard?: boolean;
+    }) => Promise<{ ok: boolean; reason?: string }>;
+    setPreferences: (patch: UpdaterPreferencesPatch) => Promise<UpdateStateSnapshot>;
+    onStateChange: (cb: (state: UpdateStateSnapshot) => void) => () => void;
   };
 }

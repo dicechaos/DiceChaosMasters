@@ -15,6 +15,7 @@ import {
   Moon,
   MoreHorizontal,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
@@ -114,6 +115,7 @@ export function HeaderBar() {
   const autoSaveEnabled = useDiceStore((s) => s.autoSaveEnabled);
   const resolvedTheme = useDiceStore((s) => s.resolvedTheme);
   const tourOpen = useDiceStore((s) => s.tourOpen);
+  const updateState = useDiceStore((s) => s.updateState);
 
   const setSetName = useDiceStore((s) => s.setSetName);
   const setViewportMode = useDiceStore((s) => s.setViewportMode);
@@ -129,6 +131,11 @@ export function HeaderBar() {
   const closeTour = useDiceStore((s) => s.closeTour);
   const setShortcutsModalOpen = useDiceStore((s) => s.setShortcutsModalOpen);
   const setExportModalOpen = useDiceStore((s) => s.setExportModalOpen);
+  const checkForUpdates = useDiceStore((s) => s.checkForUpdates);
+  const setUpdateModalOpen = useDiceStore((s) => s.setUpdateModalOpen);
+
+  const hasPendingUpdate =
+    updateState?.status === 'available' || updateState?.status === 'downloaded';
 
   const onProjectBarKeyDown = useHorizontalToolbarFallback(projectBarRef);
   const onModeBarKeyDown = useHorizontalToolbarFallback(modeBarRef);
@@ -321,16 +328,25 @@ export function HeaderBar() {
             ref={moreTriggerRef}
             id="dcm-project-menu-trigger"
             type="button"
-            className="btn btn-icon"
-            aria-label="More project actions"
+            className="btn btn-icon header-more-btn"
+            aria-label={
+              hasPendingUpdate
+                ? `More project actions (update v${updateState?.availableVersion ?? ''} available)`
+                : 'More project actions'
+            }
             aria-haspopup="menu"
             aria-expanded={moreOpen}
-            title="Project actions, Auto-Save & Reset"
+            title={
+              hasPendingUpdate
+                ? `Project actions & Update v${updateState?.availableVersion ?? ''}`
+                : 'Project actions, Auto-Save, Updates & Reset'
+            }
             {...(supportsNativePopover
               ? ({ popoverTarget: 'dcm-project-menu' } as Record<string, string>)
               : { onClick: () => setMoreOpen((prev) => !prev) })}
           >
             <MoreHorizontal size={14} aria-hidden="true" />
+            {hasPendingUpdate && <span className="header-update-dot" aria-hidden="true" />}
           </button>
         </div>
 
@@ -409,6 +425,38 @@ export function HeaderBar() {
               <Sparkles size={13} aria-hidden="true" />
               {tourOpen ? 'Close Maker Tour' : 'Open 5-Step Maker Tour'}
             </button>
+
+            {(isDesktopRuntime() || updateState) && (
+              <button
+                type="button"
+                role={hasNativeFocusgroup ? undefined : 'menuitem'}
+                tabIndex={hasNativeFocusgroup ? undefined : -1}
+                onClick={() => {
+                  closeMoreMenu();
+                  if (
+                    updateState?.status === 'available' ||
+                    updateState?.status === 'downloading' ||
+                    updateState?.status === 'downloaded'
+                  ) {
+                    setUpdateModalOpen(true);
+                  } else {
+                    void checkForUpdates(true);
+                  }
+                }}
+              >
+                <RefreshCw
+                  size={13}
+                  className={updateState?.status === 'checking' ? 'spin' : undefined}
+                  aria-hidden="true"
+                />
+                {updateState?.status === 'downloaded'
+                  ? `Install Update v${updateState.availableVersion ?? ''}…`
+                  : updateState?.status === 'available'
+                    ? `Update Available (v${updateState.availableVersion ?? ''})`
+                    : 'Check for Updates…'}
+                {hasPendingUpdate && <span className="hint update-menu-hint">New</span>}
+              </button>
+            )}
 
             <button
               type="button"

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { ExternalLink, Monitor, Moon, Sun, X } from 'lucide-react';
-import { openExternalUrl } from '../platform/desktopBridge';
+import { ExternalLink, Monitor, Moon, RefreshCw, Sun, X } from 'lucide-react';
+import { isDesktopRuntime, openExternalUrl } from '../platform/desktopBridge';
 import { useDiceStore } from '../store/useDiceStore';
 import type { ThemePreference } from '../types/dice';
 
@@ -28,6 +28,9 @@ export function ShortcutsHelpModal() {
   const setOpen = useDiceStore((s) => s.setShortcutsModalOpen);
   const theme = useDiceStore((s) => s.theme);
   const setThemePreference = useDiceStore((s) => s.setThemePreference);
+  const updateState = useDiceStore((s) => s.updateState);
+  const checkForUpdates = useDiceStore((s) => s.checkForUpdates);
+  const setUpdateModalOpen = useDiceStore((s) => s.setUpdateModalOpen);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
 
@@ -214,6 +217,29 @@ export function ShortcutsHelpModal() {
         >
           Report Issue / Feedback <ExternalLink size={12} aria-hidden="true" />
         </button>
+        {(isDesktopRuntime() || updateState) && (
+          <button
+            type="button"
+            className="btn btn-compact"
+            onClick={() => {
+              setOpen(false);
+              if (
+                updateState?.status === 'available' ||
+                updateState?.status === 'downloading' ||
+                updateState?.status === 'downloaded'
+              ) {
+                setUpdateModalOpen(true);
+              } else {
+                void checkForUpdates(true);
+              }
+            }}
+          >
+            <RefreshCw size={12} aria-hidden="true" />
+            {updateState?.status === 'available' || updateState?.status === 'downloaded'
+              ? `Update v${updateState.availableVersion ?? ''}`
+              : 'Check for Updates'}
+          </button>
+        )}
         <button type="button" className="btn btn-primary" onClick={() => setOpen(false)}>
           Done
         </button>

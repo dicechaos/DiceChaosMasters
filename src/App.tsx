@@ -7,6 +7,8 @@ import { HeaderBar } from './components/HeaderBar';
 import { InspectorPanel } from './components/InspectorPanel';
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
 import { StudioContextMenu } from './components/StudioContextMenu';
+import { UpdateModal } from './components/UpdateModal';
+import { UpdateToast } from './components/UpdateToast';
 import { Viewport3D } from './components/Viewport3D';
 import { getDieInstanceLabel, getProjectDieOrder } from './engine/presets';
 import { confirmQuitClean, subscribeSaveAndQuit } from './platform/desktopBridge';
@@ -15,10 +17,13 @@ import { useDiceStore } from './store/useDiceStore';
 export function App() {
   const initFonts = useDiceStore((s) => s.initFonts);
   const initThemeSync = useDiceStore((s) => s.initThemeSync);
+  const initUpdater = useDiceStore((s) => s.initUpdater);
   const statusMessage = useDiceStore((s) => s.statusMessage);
   const project = useDiceStore((s) => s.project);
   const isFocusMode = useDiceStore((s) => s.isFocusMode);
   const handleDroppedFiles = useDiceStore((s) => s.handleDroppedFiles);
+  const updateState = useDiceStore((s) => s.updateState);
+  const setUpdateModalOpen = useDiceStore((s) => s.setUpdateModalOpen);
 
   const dieOrder = getProjectDieOrder(project);
   const activeDieObj = project.dice[project.activeDie] ?? project.dice[dieOrder[0]];
@@ -29,8 +34,12 @@ export function App() {
   useEffect(() => {
     void initFonts();
     const stopThemeSync = initThemeSync();
-    return () => stopThemeSync();
-  }, [initFonts, initThemeSync]);
+    const stopUpdater = initUpdater();
+    return () => {
+      stopThemeSync();
+      stopUpdater();
+    };
+  }, [initFonts, initThemeSync, initUpdater]);
 
   // Desktop save-before-quit hook from Electron close guard
   useEffect(() => {
@@ -97,6 +106,7 @@ export function App() {
       const anyModalOpen =
         state.exportModalOpen ||
         state.shortcutsModalOpen ||
+        state.updateModalOpen ||
         Boolean(state.pendingRemoveDiceIds);
 
       if (event.key === 'Escape') {
@@ -223,6 +233,28 @@ export function App() {
             Free Open Maker Tool • {dieOrder.length} {dieOrder.length === 1 ? 'DIE' : 'DICE'}
             {activeDieObj ? ` • ${getDieInstanceLabel(activeDieObj, project)}` : ''}
           </span>
+          {updateState && (
+            <button
+              type="button"
+              className={`footer-update-pill ${
+                updateState.status === 'downloaded'
+                  ? 'ready'
+                  : updateState.status === 'available' || updateState.status === 'downloading'
+                    ? 'available'
+                    : ''
+              }`}
+              title="Software version & GitHub update status"
+              onClick={() => setUpdateModalOpen(true)}
+            >
+              {updateState.status === 'downloaded'
+                ? `Restart to Update v${updateState.availableVersion ?? ''}`
+                : updateState.status === 'downloading'
+                  ? `Updating ${Math.round(updateState.downloadProgress?.percent ?? 0)}%`
+                  : updateState.status === 'available'
+                    ? `Update v${updateState.availableVersion ?? ''}`
+                    : `v${updateState.currentVersion}`}
+            </button>
+          )}
         </div>
       </footer>
 
@@ -230,6 +262,8 @@ export function App() {
       <ExportModal />
       <ConfirmRemoveModal />
       <ShortcutsHelpModal />
+      <UpdateModal />
+      <UpdateToast />
       <StudioContextMenu />
 
       {isDraggingFiles && (

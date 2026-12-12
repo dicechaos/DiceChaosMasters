@@ -25,15 +25,22 @@ import { diceWorkerClient } from '../engine/workerClient';
 import {
   autoSaveProjectToDisk,
   cacheFontBytes,
+  checkForAppUpdates,
   discoverSystemFonts,
+  downloadAppUpdate as bridgeDownloadAppUpdate,
   exportBundleToDisk,
+  getUpdaterState,
+  installAppUpdateNow,
   isDesktopRuntime,
   loadFontArrayBuffer,
   openProjectFromDisk,
   saveBytesFile,
   saveProjectToDisk,
+  setUpdaterPreferences as bridgeSetUpdaterPreferences,
+  subscribeUpdaterState,
   syncWindowDirtyState,
 } from '../platform/desktopBridge';
+import type { UpdaterPreferencesPatch, UpdateStateSnapshot } from '../types/desktop';
 import type {
   BlankConfig,
   D4Variant,
@@ -356,11 +363,15 @@ export interface DiceStoreState {
   isFocusMode: boolean;
   cameraResetSeq: number;
   shortcutsModalOpen: boolean;
+  updateModalOpen: boolean;
+  updateState: UpdateStateSnapshot | null;
+  dismissedUpdateToastKey: string | null;
   tourOpen: boolean;
   tourStep: number;
 
   initFonts: () => Promise<void>;
   initThemeSync: () => () => void;
+  initUpdater: () => () => void;
   regenerateActiveDie: () => Promise<void>;
   regenerateTray: () => Promise<void>;
 
@@ -453,6 +464,13 @@ export interface DiceStoreState {
   setFocusMode: (focus: boolean) => void;
   triggerCameraFit: () => void;
   setShortcutsModalOpen: (open: boolean) => void;
+  setUpdateModalOpen: (open: boolean) => void;
+  setUpdateState: (state: UpdateStateSnapshot | null) => void;
+  checkForUpdates: (openModal?: boolean) => Promise<void>;
+  downloadAppUpdate: () => Promise<void>;
+  installAppUpdate: (saveFirst?: boolean) => Promise<boolean>;
+  setUpdaterPreferences: (patch: UpdaterPreferencesPatch) => Promise<void>;
+  dismissUpdateToast: (key: string) => void;
   openTour: (step?: number) => void;
   closeTour: () => void;
   setTourStep: (step: number) => void;
@@ -591,6 +609,9 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     isFocusMode: false,
     cameraResetSeq: 0,
     shortcutsModalOpen: false,
+    updateModalOpen: false,
+    updateState: null,
+    dismissedUpdateToastKey: null,
     tourOpen: false,
     tourStep: 0,
 
@@ -631,6 +652,92 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       return () => {
         media?.removeEventListener('change', onMediaChange);
         window.removeEventListener('storage', onStorage);
+      };
+    },
+
+    initUpdater: () => {
+      if (!isDesktopRuntime()) {
+        if (import.meta.env.DEV && typeof window !== 'undefined') {
+          const mode = new URLSearchParams(window.location.search).get('previewUpdate');
+          if (mode) {
+            const base = {
+              currentVersion: '1.0.0-beta.4',
+              installMode: 'nsis' as const,
+              canAutoInstall: true,
+              includePrereleases: true,
+              isPrereleaseBuild: true,
+              checkOnStartup: true,
+              availableVersion: '1.0.0-beta.5',
+              releaseName: 'Dice Chaos Masters v1.0.0-beta.5 (Public Beta)',
+              releaseUrl: 'https://github.com/dicechaos/DiceChaosMasters/releases/tag/v1.0.0-beta.5',
+              releaseNotes: [
+                'Built-in GitHub Releases update checker & self-updater.',
+                'Differential .blockmap delta downloads for Windows NSIS.',
+                'Unsaved project save-before-restart guard during updates.',
+              ],
+              lastCheckedAt: new Date().toISOString(),
+              isManualCheck: true,
+            };
+            if (mode === 'available') {
+              set({ updateState: { ...base, status: 'available' } });
+            } else if (mode === 'downloading') {
+              set({
+                updateState: {
+                  ...base,
+                  status: 'downloading',
+                  downloadProgress: {
+                    percent: 62,
+                    transferred: 82_460_000,
+                    total: 133_000_000,
+                    bytesPerSecond: 14_500_000,
+                  },
+                },
+                updateModalOpen: true,
+              });
+            } else if (mode === 'downloaded') {
+              set({
+                updateState: {
+                  ...base,
+                  status: 'downloaded',
+                  downloadProgress: {
+                    percent: 100,
+                    transferred: 133_000_000,
+                    total: 133_000_000,
+                    bytesPerSecond: 0,
+                  },
+                },
+              });
+            } else if (mode === 'manual') {
+              set({
+                updateState: {
+                  ...base,
+                  status: 'available',
+                  installMode: 'mac-unsigned',
+                  canAutoInstall: false,
+                  manualDownloadUrl:
+                    'https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.5/dice-chaos-masters-1.0.0-beta.5-arm64.dmg',
+                  manualDownloadLabel: 'Download macOS (Apple Silicon) .dmg',
+                },
+                updateModalOpen: true,
+              });
+            }
+          }
+        }
+        return () => {};
+      }
+      let active = true;
+      const unsubscribe = subscribeUpdaterState((snapshot) => {
+        if (!active) return;
+        set({ updateState: snapshot });
+      });
+      void getUpdaterState().then((snapshot) => {
+        if (active && snapshot) {
+          set({ updateState: snapshot });
+        }
+      });
+      return () => {
+        active = false;
+        unsubscribe();
       };
     },
 
@@ -2023,6 +2130,57 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     triggerCameraFit: () => set((s) => ({ cameraResetSeq: s.cameraResetSeq + 1 })),
 
     setShortcutsModalOpen: (open) => set({ shortcutsModalOpen: open }),
+    setUpdateModalOpen: (open) => set({ updateModalOpen: open }),
+    setUpdateState: (state) => set({ updateState: state }),
+    checkForUpdates: async (openModal = false) => {
+      if (openModal) {
+        set({ updateModalOpen: true });
+      }
+      if (!isDesktopRuntime()) return;
+      try {
+        const snapshot = await checkForAppUpdates(true);
+        if (snapshot) {
+          set({ updateState: snapshot });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set((s) => ({
+          updateState: s.updateState
+            ? { ...s.updateState, status: 'error', errorMessage: msg, isManualCheck: true }
+            : null,
+        }));
+      }
+    },
+    downloadAppUpdate: async () => {
+      if (!isDesktopRuntime()) return;
+      const res = await bridgeDownloadAppUpdate();
+      if (!res.ok && res.error) {
+        set((s) => ({
+          updateState: s.updateState
+            ? { ...s.updateState, status: 'error', errorMessage: res.error, isManualCheck: true }
+            : null,
+        }));
+      }
+    },
+    installAppUpdate: async (saveFirst = false) => {
+      if (!isDesktopRuntime()) return false;
+      if (saveFirst && get().isDirty) {
+        const saved = await get().saveProjectFile(false);
+        if (!saved) {
+          return false;
+        }
+      }
+      const res = await installAppUpdateNow({ bypassDirtyGuard: true });
+      return res.ok;
+    },
+    setUpdaterPreferences: async (patch) => {
+      if (!isDesktopRuntime()) return;
+      const snapshot = await bridgeSetUpdaterPreferences(patch);
+      if (snapshot) {
+        set({ updateState: snapshot });
+      }
+    },
+    dismissUpdateToast: (key) => set({ dismissedUpdateToastKey: key }),
 
     openTour: (step = 0) => set({ tourOpen: true, tourStep: step }),
 
