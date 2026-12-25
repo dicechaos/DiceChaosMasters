@@ -254,6 +254,15 @@ export function HeaderBar() {
           onChange={async (e) => {
             const file = e.target.files?.[0];
             if (!file) return;
+            if (
+              isDirty &&
+              typeof window !== 'undefined' &&
+              typeof window.confirm === 'function' &&
+              !window.confirm(`You have unsaved changes. Discard them and open "${file.name}"?`)
+            ) {
+              e.target.value = '';
+              return;
+            }
             const buf = await file.arrayBuffer();
             await loadProjectFile(new Uint8Array(buf), null);
             e.target.value = '';

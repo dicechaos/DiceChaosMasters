@@ -1216,6 +1216,7 @@ export function computeNominalCalipers(settings: DieSettings): {
       let spanMm = s;
       if (settings.d2Variant === 'oval') spanMm = s * 1.28;
       else if (settings.d2Variant === 'hexagon') spanMm = s / Math.cos(Math.PI / 6);
+      else if (settings.d2Variant === 'octagon') spanMm = s / Math.cos(Math.PI / 8);
       else if (settings.d2Variant === 'shield') spanMm = s * 1.126;
       return { faceToFaceMm: settings.secondarySizeMm, heightMm: spanMm };
     }

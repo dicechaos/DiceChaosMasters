@@ -93,6 +93,14 @@ export interface DesktopBridgeAPI {
     }) => void;
     onSaveAndQuit: (cb: () => void) => () => void;
     confirmQuitClean: () => void;
+    consumePendingOpenFile: () => Promise<{
+      filePath: string;
+      name: string;
+      bytes: Uint8Array;
+    } | null>;
+    onOpenExternalFile: (
+      cb: (payload: { filePath: string; name: string; bytes: Uint8Array }) => void,
+    ) => () => void;
   };
   export: {
     writeBundle: (

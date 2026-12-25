@@ -154,11 +154,25 @@ export interface DieSettings {
   faceOverrides: Record<string, FaceOverride>;
 }
 
+export type BundledFontCategory =
+  | 'Fantasy & Medieval'
+  | 'Gothic & Dark'
+  | 'Sci-Fi & Cyberpunk'
+  | 'Art Deco & Vintage'
+  | 'Clean RPG & Classic'
+  | 'Cozy & Playful'
+  | 'Boutique & Brush';
+
 export interface FontEntry {
   id: string;
   name: string;
   family: string;
   source: 'bundled' | 'system' | 'uploaded';
+  category?: BundledFontCategory;
+  /** Unique @font-face family alias used to render live numeral previews in the UI */
+  previewFamily?: string;
+  /** Companion verbatim SIL OFL 1.1 license filename inside public/fonts/ */
+  licenseFile?: string;
   url?: string;
   systemPath?: string;
   dataBase64?: string;
@@ -224,10 +238,15 @@ export interface DiceProjectState {
   svgAssets: SvgAsset[];
 }
 
+export type MeshDetailLevel = 'preview' | 'full';
+
 export interface MeshBufferData {
   positions: Float32Array;
   indices: Uint32Array;
   normals: Float32Array;
+  /** Optional worker-precomputed crease-split display buffers for zero-stall Three.js rendering */
+  displayPositions?: Float32Array;
+  displayNormals?: Float32Array;
   boundsMin: Vec3;
   boundsMax: Vec3;
   triangleCount: number;
@@ -264,6 +283,7 @@ export interface CaliperMetrics {
 export interface GeneratedDieResult {
   dieId: string;
   kind: DieKind;
+  detail?: MeshDetailLevel;
   masterMesh: MeshBufferData;
   blankMesh: MeshBufferData | null;
   supportMesh: MeshBufferData | null;

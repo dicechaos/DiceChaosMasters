@@ -17,6 +17,7 @@ export function UpdateToast() {
   const exportModalOpen = useDiceStore((s) => s.exportModalOpen);
   const shortcutsModalOpen = useDiceStore((s) => s.shortcutsModalOpen);
   const updateModalOpen = useDiceStore((s) => s.updateModalOpen);
+  const tourOpen = useDiceStore((s) => s.tourOpen);
   const pendingRemoveDiceIds = useDiceStore((s) => s.pendingRemoveDiceIds);
 
   const setUpdateModalOpen = useDiceStore((s) => s.setUpdateModalOpen);
@@ -32,7 +33,11 @@ export function UpdateToast() {
     typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
 
   const anyModalOpen =
-    exportModalOpen || shortcutsModalOpen || updateModalOpen || Boolean(pendingRemoveDiceIds);
+    exportModalOpen ||
+    shortcutsModalOpen ||
+    updateModalOpen ||
+    tourOpen ||
+    Boolean(pendingRemoveDiceIds);
 
   const status = updateState?.status;
   const version = updateState?.availableVersion;

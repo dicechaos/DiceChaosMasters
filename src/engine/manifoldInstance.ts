@@ -44,7 +44,10 @@ export async function getManifold(): Promise<ManifoldToplevel> {
       }
       wasm.setup();
       return wasm;
-    })();
+    })().catch((err) => {
+      cachedWasmPromise = null;
+      throw err;
+    });
   }
   return cachedWasmPromise;
 }

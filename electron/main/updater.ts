@@ -1,5 +1,6 @@
 import { app, BrowserWindow, net } from 'electron';
 import { execFile } from 'child_process';
+import { randomBytes } from 'crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, promises as fs } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
@@ -101,6 +102,7 @@ export class StudioUpdaterController {
   private activeCheckPromise: Promise<UpdateStateSnapshot> | null = null;
   private autoUpdaterWired = false;
   private startupScheduled = false;
+  private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private lastProgressEmitAt = 0;
 
   constructor(options: StudioUpdaterControllerOptions) {
@@ -150,15 +152,20 @@ export class StudioUpdaterController {
   }
 
   private async savePrefs(): Promise<void> {
+    const tmp = `${this.prefsPath}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString('hex')}`;
     try {
       const dir = dirname(this.prefsPath);
       if (!existsSync(dir)) {
         mkdirSync(dir, { recursive: true });
       }
-      const tmp = `${this.prefsPath}.tmp-${process.pid}-${Date.now()}`;
       await fs.writeFile(tmp, JSON.stringify(this.prefs, null, 2), 'utf-8');
       await fs.rename(tmp, this.prefsPath);
     } catch {
+      try {
+        await fs.unlink(tmp);
+      } catch {
+        // Ignore temporary cleanup failure
+      }
       // Ignore non-fatal preference persistence failures
     }
   }
@@ -219,7 +226,8 @@ export class StudioUpdaterController {
     }
     this.startupScheduled = true;
 
-    setTimeout(() => {
+    this.startupTimer = setTimeout(() => {
+      this.startupTimer = null;
       void (async () => {
         await this.initPromise;
         if (!this.prefs.checkOnStartup) return;
@@ -227,6 +235,13 @@ export class StudioUpdaterController {
         await this.checkForUpdates(false);
       })();
     }, STARTUP_CHECK_DELAY_MS);
+  }
+
+  public dispose(): void {
+    if (this.startupTimer) {
+      clearTimeout(this.startupTimer);
+      this.startupTimer = null;
+    }
   }
 
   private wireAutoUpdater(): void {
@@ -388,7 +403,7 @@ export class StudioUpdaterController {
               errorMessage: undefined,
             });
           }
-          if (!manual) {
+          if (!this.state.isManualCheck) {
             return this.updateState({
               status: 'idle',
               errorMessage: undefined,
@@ -401,7 +416,7 @@ export class StudioUpdaterController {
         }
       }
 
-      return this.checkViaReleasesAtom(manual);
+      return this.checkViaReleasesAtom();
     };
 
     this.activeCheckPromise = run().finally(() => {
@@ -410,7 +425,7 @@ export class StudioUpdaterController {
     return this.activeCheckPromise;
   }
 
-  private async checkViaReleasesAtom(manual: boolean): Promise<UpdateStateSnapshot> {
+  private async checkViaReleasesAtom(): Promise<UpdateStateSnapshot> {
     try {
       const resp = await net.fetch(GITHUB_RELEASES_ATOM_URL, {
         headers: {
@@ -466,7 +481,7 @@ export class StudioUpdaterController {
         errorMessage: undefined,
       });
     } catch (err) {
-      if (!manual) {
+      if (!this.state.isManualCheck) {
         return this.updateState({
           status: 'idle',
           errorMessage: undefined,
@@ -489,12 +504,15 @@ export class StudioUpdaterController {
       };
     }
 
-    if (this.state.status === 'downloading') {
+    if (this.state.status === 'downloading' || this.state.status === 'downloaded') {
       return { ok: true };
     }
 
-    if (this.state.status === 'downloaded') {
-      return { ok: true };
+    if (this.state.status !== 'available') {
+      return {
+        ok: false,
+        error: 'No downloadable update is currently available. Check for updates first.',
+      };
     }
 
     try {
@@ -514,11 +532,14 @@ export class StudioUpdaterController {
       return { ok: true };
     } catch (err) {
       const msg = formatUpdaterError(err);
-      this.updateState({
-        status: 'error',
-        errorMessage: msg,
-        downloadProgress: undefined,
-      });
+      const latest = this.getSnapshot();
+      if (latest.status !== 'error' || latest.errorMessage !== msg) {
+        this.updateState({
+          status: 'error',
+          errorMessage: msg,
+          downloadProgress: undefined,
+        });
+      }
       return { ok: false, error: msg };
     }
   }

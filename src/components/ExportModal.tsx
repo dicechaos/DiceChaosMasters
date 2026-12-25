@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { AlertTriangle, CheckCircle2, Download, ExternalLink, X } from 'lucide-react';
+import { hasDieCustomOverrides } from '../engine/generator';
 import {
   getDieInstanceShortTag,
   getProjectDieOrder,
@@ -22,6 +23,7 @@ export function ExportModal() {
   const cancelBatchExport = useDiceStore((s) => s.cancelBatchExport);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const backdropDownRef = useRef(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -40,13 +42,7 @@ export function ExportModal() {
   const targetCount = targetDice.length;
   const hasPerDieOverrides = targetDice.some((id) => {
     const d = project.dice[id];
-    if (!d) return false;
-    return (
-      d.fontIdOverride !== null ||
-      d.engravingDepthOverrideMm !== null ||
-      d.useHighFaceEmblemOverride !== null ||
-      d.blankClearanceOverrideMm !== null
-    );
+    return d ? hasDieCustomOverrides(d) : false;
   });
   const hasAnyFormat =
     project.exportConfig.exportStl ||
@@ -59,6 +55,15 @@ export function ExportModal() {
       className="studio-dialog"
       {...({ closedby: isExporting ? 'closerequest' : 'any' } as Record<string, string>)}
       aria-labelledby="export-modal-title"
+      onPointerDown={(e) => {
+        backdropDownRef.current = e.target === dialogRef.current;
+      }}
+      onPointerUp={(e) => {
+        if (!isExporting && backdropDownRef.current && e.target === dialogRef.current) {
+          setExportModalOpen(false);
+        }
+        backdropDownRef.current = false;
+      }}
       onClose={(e) => {
         e.currentTarget.returnValue = '';
         if (!exportModalOpen) return;

@@ -1,7 +1,18 @@
 import type { Font } from 'opentype.js';
-import type { DiceProjectState, ExportFileEntry, GeneratedDieResult } from '../types/dice';
-import { buildBatchExportFiles } from './exporters/batchExporter';
+import type {
+  DiceProjectState,
+  ExportFileEntry,
+  GeneratedDieResult,
+  MeshBufferData,
+  MeshDetailLevel,
+} from '../types/dice';
+import {
+  exportSingleDieFiles,
+  type SingleDieExportPlan,
+} from './exporters/batchExporter';
+import type { DieSpecRow } from './exporters/specSheetGenerator';
 import { generateDieGeometry } from './generator';
+import { computeCreaseNormalsBuffer } from './meshNormals';
 import { parseFontBuffer } from './typography/glyphBuilder';
 
 type WorkerRequest =
@@ -10,74 +21,104 @@ type WorkerRequest =
       requestId: number;
       dieId: string;
       project: DiceProjectState;
-      fontBytes: ArrayBuffer;
+      fontId: string;
+      fontBytes: ArrayBuffer | null;
       includeBlank: boolean;
       includeSupports: boolean;
+      detail: MeshDetailLevel;
     }
   | {
-      type: 'exportBatch';
+      type: 'exportSingleDie';
       requestId: number;
       project: DiceProjectState;
-      fontsByIdBytes: Record<string, ArrayBuffer>;
-      fontNamesById: Record<string, string>;
-      targetDice?: string[];
+      plan: SingleDieExportPlan;
+      fontId: string;
+      fontBytes: ArrayBuffer | null;
+      dieFontName: string;
     };
 
-const fontCache = new WeakMap<ArrayBuffer, Font>();
+const fontCacheById = new Map<string, Font>();
 
-function getParsedFont(bytes: ArrayBuffer): Font {
-  let font = fontCache.get(bytes);
-  if (!font) {
-    font = parseFontBuffer(bytes);
-    fontCache.set(bytes, font);
+function getOrParseFont(fontId: string, bytes: ArrayBuffer | null): Font {
+  if (bytes) {
+    const parsed = parseFontBuffer(bytes);
+    fontCacheById.set(fontId, parsed);
+    return parsed;
   }
-  return font;
+  const cached = fontCacheById.get(fontId);
+  if (!cached) {
+    throw new Error(`Font "${fontId}" was not cached in worker.`);
+  }
+  return cached;
 }
 
-self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
+function addTransferable(transfers: Set<Transferable>, buf: ArrayBufferLike): void {
+  if (buf instanceof ArrayBuffer && buf.byteLength > 0) {
+    transfers.add(buf);
+  }
+}
+
+function attachDisplayBuffers(mesh: MeshBufferData | null, transfers: Set<Transferable>): void {
+  if (!mesh) return;
+  const { positions, normals } = computeCreaseNormalsBuffer(mesh);
+  mesh.displayPositions = positions;
+  mesh.displayNormals = normals;
+
+  addTransferable(transfers, mesh.positions.buffer);
+  addTransferable(transfers, mesh.indices.buffer);
+  addTransferable(transfers, mesh.normals.buffer);
+  addTransferable(transfers, positions.buffer);
+  addTransferable(transfers, normals.buffer);
+}
+
+const workerScope = self as unknown as {
+  onmessage: ((event: MessageEvent<WorkerRequest>) => void) | null;
+  postMessage: (message: unknown, transfer?: Transferable[]) => void;
+};
+
+workerScope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data;
   try {
     if (msg.type === 'generateDie') {
-      const font = getParsedFont(msg.fontBytes);
-      const result: GeneratedDieResult = await generateDieGeometry(
-        msg.dieId,
-        msg.project,
-        font,
-        {
-          includeBlank: msg.includeBlank,
-          includeSupports: msg.includeSupports,
-          applyShrinkageOnMesh: false,
-        },
-      );
-      self.postMessage({ type: 'generateDieResult', requestId: msg.requestId, result });
-    } else if (msg.type === 'exportBatch') {
-      const fontMap: Record<string, Font> = {};
-      for (const [fontId, buf] of Object.entries(msg.fontsByIdBytes)) {
-        fontMap[fontId] = getParsedFont(buf);
-      }
-      const batch = await buildBatchExportFiles(
-        msg.project,
-        fontMap,
-        msg.fontNamesById,
-        (progress) => {
-          self.postMessage({
-            type: 'exportProgress',
-            requestId: msg.requestId,
-            progress,
-          });
-        },
-        msg.targetDice,
-      );
-      self.postMessage({
-        type: 'exportBatchResult',
-        requestId: msg.requestId,
-        files: batch.files as ExportFileEntry[],
-        specMarkdown: batch.specMarkdown,
-        breachedDice: batch.breachedDice,
+      const font = getOrParseFont(msg.fontId, msg.fontBytes);
+      const result: GeneratedDieResult = await generateDieGeometry(msg.dieId, msg.project, font, {
+        includeBlank: msg.includeBlank,
+        includeSupports: msg.includeSupports,
+        applyShrinkageOnMesh: false,
+        detail: msg.detail,
       });
+
+      const transfers = new Set<Transferable>();
+      attachDisplayBuffers(result.masterMesh, transfers);
+      attachDisplayBuffers(result.blankMesh, transfers);
+      attachDisplayBuffers(result.supportMesh, transfers);
+
+      workerScope.postMessage(
+        { type: 'generateDieResult', requestId: msg.requestId, result },
+        Array.from(transfers),
+      );
+    } else if (msg.type === 'exportSingleDie') {
+      const font = getOrParseFont(msg.fontId, msg.fontBytes);
+      const single = await exportSingleDieFiles(msg.project, msg.plan, font, msg.dieFontName);
+
+      const transfers = new Set<Transferable>();
+      for (const file of single.files) {
+        addTransferable(transfers, file.bytes.buffer);
+      }
+
+      workerScope.postMessage(
+        {
+          type: 'exportSingleDieResult',
+          requestId: msg.requestId,
+          files: single.files as ExportFileEntry[],
+          specRow: single.specRow as DieSpecRow,
+          hasBreach: single.hasBreach,
+        },
+        Array.from(transfers),
+      );
     }
   } catch (err) {
-    self.postMessage({
+    workerScope.postMessage({
       type: 'error',
       requestId: msg.requestId,
       message: err instanceof Error ? err.message : String(err),

@@ -34,6 +34,7 @@ declare module 'opentype.js' {
     unitsPerEm: number;
     names?: Record<string, Record<string, string>>;
     stringToGlyphs(text: string): Glyph[];
+    charToGlyph(char: string): Glyph;
     getPath(text: string, x: number, y: number, fontSize: number): Path;
     getKerningValue(leftGlyph: Glyph, rightGlyph: Glyph): number;
   }

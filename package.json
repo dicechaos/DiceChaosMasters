@@ -1,6 +1,6 @@
 {
   "name": "dice-chaos-masters",
-  "version": "1.0.0-beta.5",
+  "version": "1.0.0-beta.6",
   "description": "Free parametric polyhedral dice master and matched insert blank STL/3MF generator by Dice Chaos (dicechaos.com)",
   "main": "./out/main/index.js",
   "author": "Gus (https://dicechaos.com)",
@@ -30,22 +30,13 @@
     "build:linux": "npm run build && electron-builder --linux --publish never"
   },
   "dependencies": {
-    "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^4.0.0",
-    "@react-three/drei": "^10.0.0",
-    "@react-three/fiber": "^9.0.0",
-    "electron-updater": "^6.8.11",
-    "jszip": "^3.10.1",
-    "lucide-react": "^0.511.0",
-    "manifold-3d": "^3.5.5",
-    "opentype.js": "^2.0.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "three": "^0.175.0",
-    "zustand": "^5.0.5"
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@electron-toolkit/tsconfig": "^2.0.0",
+    "@react-three/drei": "^10.0.0",
+    "@react-three/fiber": "^9.0.0",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
@@ -54,8 +45,16 @@
     "electron": "^39.2.6",
     "electron-builder": "^26.0.12",
     "electron-vite": "^5.0.0",
+    "jszip": "^3.10.1",
+    "lucide-react": "^0.511.0",
+    "manifold-3d": "^3.5.5",
+    "opentype.js": "^2.0.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "three": "^0.175.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
-    "vitest": "^3.1.4"
+    "vitest": "^3.1.4",
+    "zustand": "^5.0.5"
   }
 }

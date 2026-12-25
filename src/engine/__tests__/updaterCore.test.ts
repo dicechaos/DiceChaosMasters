@@ -132,4 +132,38 @@ describe('updaterCore — SemVer, GitHub Atom feed & platform asset resolution',
     );
     expect(formatUpdaterError(new Error('sha512 checksum mismatch'))).toContain('SHA-512');
   });
+
+  it('guards against out-of-range HTML entities, malformed tag escapes, untrusted feed URLs, uppercase V prefixes, and uses ASCII SemVer order', () => {
+    const hostileAtom = `<?xml version="1.0" encoding="UTF-8"?>
+      <feed xmlns="http://www.w3.org/2005/Atom">
+        <entry>
+          <title>Malformed &#x99999999; &#999999999; Release</title>
+          <link rel="alternate" href="https://evil.example/releases/tag/v2.0.0" />
+          <content type="html">&lt;ul&gt;&lt;li&gt;Safe bullet &#x2022; ok&lt;/li&gt;&lt;/ul&gt;</content>
+        </entry>
+        <entry>
+          <title>Broken Escape</title>
+          <link rel="alternate" href="https://github.com/dicechaos/DiceChaosMasters/releases/tag/v2.1.0%ZZ" />
+        </entry>
+      </feed>`;
+
+    const entries = parseGitHubReleasesAtom(hostileAtom);
+    expect(entries.length).toBe(1);
+    expect(entries[0].version).toBe('2.0.0');
+    expect(entries[0].releaseUrl).toBe(
+      'https://github.com/dicechaos/DiceChaosMasters/releases/tag/v2.0.0',
+    );
+    expect(extractPlainReleaseHighlights(entries[0].htmlContent).length).toBeGreaterThan(0);
+
+    // Case-insensitive v/V prefix handling
+    expect(buildReleaseTagUrl('V1.2.3')).toBe(
+      'https://github.com/dicechaos/DiceChaosMasters/releases/tag/v1.2.3',
+    );
+    expect(resolveManualDownloadAsset('V1.2.3', 'win32', 'x64', 'portable').url).toBe(
+      'https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.2.3/dice-chaos-masters-1.2.3-win-x64-portable.zip',
+    );
+
+    // SemVer 2.0.0 §11.4.2 ASCII code-point order: 'Beta' (66) < 'alpha' (97)
+    expect(compareSemver('1.0.0-Beta.1', '1.0.0-alpha.1')).toBe(-1);
+  });
 });

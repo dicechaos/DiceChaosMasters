@@ -166,18 +166,59 @@ function flattenSvgArc(
 
 function parseSvgPathData(d: string, tol: number): Vec2[][] {
   const polygons: Vec2[][] = [];
-  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) ?? [];
+  const len = d.length;
+  let pos = 0;
 
-  let i = 0;
+  const skipSep = () => {
+    while (pos < len) {
+      const ch = d[pos];
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',') {
+        pos++;
+      } else {
+        break;
+      }
+    }
+  };
+
+  const peekCmd = (): string | null => {
+    skipSep();
+    if (pos < len && /[a-zA-Z]/.test(d[pos])) {
+      return d[pos];
+    }
+    return null;
+  };
+
+  const hasNum = (): boolean => {
+    skipSep();
+    if (pos >= len) return false;
+    const ch = d[pos];
+    return ch === '+' || ch === '-' || ch === '.' || (ch >= '0' && ch <= '9');
+  };
+
+  const nextNum = (): number => {
+    skipSep();
+    const rest = d.slice(pos);
+    const m = /^[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/.exec(rest);
+    if (!m) return 0;
+    pos += m[0].length;
+    return Number(m[0]);
+  };
+
+  // SVG 1.1 / 2 arc flags are strictly 1-bit ('0' or '1') and may omit whitespace (e.g. a25,25 0 0150,0)
+  const nextFlag = (): number => {
+    skipSep();
+    if (pos < len && (d[pos] === '0' || d[pos] === '1')) {
+      return d[pos++] === '1' ? 1 : 0;
+    }
+    return nextNum() ? 1 : 0;
+  };
+
   let cmd = '';
   let curr: Vec2 = [0, 0];
   let start: Vec2 = [0, 0];
   let lastCtrl: Vec2 | null = null;
   let lastCmd = '';
   let activePoly: Vec2[] = [];
-
-  const nextNum = () => Number(tokens[i++] ?? 0);
-  const hasNum = () => i < tokens.length && !/^[a-zA-Z]$/.test(tokens[i]);
 
   const flushPoly = () => {
     if (activePoly.length >= 3) {
@@ -186,13 +227,18 @@ function parseSvgPathData(d: string, tol: number): Vec2[][] {
     activePoly = [];
   };
 
-  while (i < tokens.length) {
-    if (/^[a-zA-Z]$/.test(tokens[i])) {
-      cmd = tokens[i++];
+  while (pos < len) {
+    const maybeCmd = peekCmd();
+    if (maybeCmd) {
+      cmd = maybeCmd;
+      pos++;
     } else if (cmd === 'M') {
       cmd = 'L';
     } else if (cmd === 'm') {
       cmd = 'l';
+    } else if (!cmd) {
+      pos++;
+      continue;
     }
 
     const rel = cmd === cmd.toLowerCase();
@@ -298,8 +344,8 @@ function parseSvgPathData(d: string, tol: number): Vec2[][] {
         const rx = nextNum();
         const ry = nextNum();
         const rot = nextNum();
-        const large = nextNum();
-        const sweep = nextNum();
+        const large = nextFlag();
+        const sweep = nextFlag();
         const x = nextNum() + (rel ? curr[0] : 0);
         const y = nextNum() + (rel ? curr[1] : 0);
         flattenSvgArc(curr, rx, ry, rot, large, sweep, [x, y], activePoly);
@@ -308,7 +354,7 @@ function parseSvgPathData(d: string, tol: number): Vec2[][] {
         break;
       }
       default:
-        i++;
+        pos++;
         break;
     }
     lastCmd = C;
@@ -352,7 +398,29 @@ export function parseSvgToNormalizedPolygons(svgText: string): Vec2[][] {
 
   const rawPolygons: Vec2[][] = [];
   const transformStack: Mat2D[] = [IDENTITY];
+  const NON_RENDER_CONTAINERS = new Set([
+    'defs',
+    'clippath',
+    'mask',
+    'symbol',
+    'style',
+    'metadata',
+    'title',
+    'desc',
+  ]);
+  let skipDepth = 0;
   const tagRegex = /<\/?([a-zA-Z0-9:_-]+)([^>]*?)(\/?)>/g;
+
+  const isNonVisibleShape = (attrs: string): boolean => {
+    const fill = getAttr(attrs, 'fill')?.trim().toLowerCase();
+    const display = getAttr(attrs, 'display')?.trim().toLowerCase();
+    const visibility = getAttr(attrs, 'visibility')?.trim().toLowerCase();
+    const style = getAttr(attrs, 'style')?.toLowerCase() ?? '';
+    if (display === 'none' || visibility === 'hidden') return true;
+    if (/display\s*:\s*none|visibility\s*:\s*hidden/.test(style)) return true;
+    if (fill === 'none' || /fill\s*:\s*none/.test(style)) return true;
+    return false;
+  };
 
   let m: RegExpExecArray | null;
   while ((m = tagRegex.exec(svgText)) !== null) {
@@ -363,11 +431,19 @@ export function parseSvgToNormalizedPolygons(svgText: string): Vec2[][] {
     const isClosing = full.startsWith('</');
 
     if (isClosing) {
-      if (tag === 'g' && transformStack.length > 1) {
+      if (NON_RENDER_CONTAINERS.has(tag) && skipDepth > 0) {
+        skipDepth--;
+      } else if (skipDepth === 0 && tag === 'g' && transformStack.length > 1) {
         transformStack.pop();
       }
       continue;
     }
+
+    if (NON_RENDER_CONTAINERS.has(tag)) {
+      if (!selfClosing) skipDepth++;
+      continue;
+    }
+    if (skipDepth > 0) continue;
 
     const localMat = parseTransformAttr(getAttr(attrs, 'transform'));
     const curMat = mulMat2D(transformStack[transformStack.length - 1], localMat);
@@ -376,6 +452,8 @@ export function parseSvgToNormalizedPolygons(svgText: string): Vec2[][] {
       if (!selfClosing) transformStack.push(curMat);
       continue;
     }
+
+    if (isNonVisibleShape(attrs)) continue;
 
     const pushTransformed = (poly: Vec2[]) => {
       if (poly.length >= 3) {
@@ -399,12 +477,36 @@ export function parseSvgToNormalizedPolygons(svgText: string): Vec2[][] {
       const w = Number(getAttr(attrs, 'width') ?? 0);
       const h = Number(getAttr(attrs, 'height') ?? 0);
       if (w > 0 && h > 0) {
-        pushTransformed([
-          [x, y],
-          [x + w, y],
-          [x + w, y + h],
-          [x, y + h],
-        ]);
+        const rxAttr = getAttr(attrs, 'rx');
+        const ryAttr = getAttr(attrs, 'ry');
+        let rx = rxAttr !== undefined ? Number(rxAttr) : ryAttr !== undefined ? Number(ryAttr) : 0;
+        let ry = ryAttr !== undefined ? Number(ryAttr) : rxAttr !== undefined ? Number(rxAttr) : 0;
+        rx = Math.max(0, Math.min(w * 0.5, Number.isFinite(rx) ? rx : 0));
+        ry = Math.max(0, Math.min(h * 0.5, Number.isFinite(ry) ? ry : 0));
+        if (rx > 1e-4 && ry > 1e-4) {
+          const pts: Vec2[] = [];
+          const cornerSteps = 6;
+          const corners: Array<[number, number, number, number]> = [
+            [x + w - rx, y + ry, -Math.PI / 2, 0],
+            [x + w - rx, y + h - ry, 0, Math.PI / 2],
+            [x + rx, y + h - ry, Math.PI / 2, Math.PI],
+            [x + rx, y + ry, Math.PI, (3 * Math.PI) / 2],
+          ];
+          for (const [ccx, ccy, a0, a1] of corners) {
+            for (let s = 0; s <= cornerSteps; s++) {
+              const a = a0 + ((a1 - a0) * s) / cornerSteps;
+              pts.push([ccx + rx * Math.cos(a), ccy + ry * Math.sin(a)]);
+            }
+          }
+          pushTransformed(pts);
+        } else {
+          pushTransformed([
+            [x, y],
+            [x + w, y],
+            [x + w, y + h],
+            [x, y + h],
+          ]);
+        }
       }
     } else if (tag === 'circle' || tag === 'ellipse') {
       const cx = Number(getAttr(attrs, 'cx') ?? 0);

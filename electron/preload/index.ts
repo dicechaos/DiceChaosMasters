@@ -31,6 +31,19 @@ const api: DesktopBridgeAPI = {
       };
     },
     confirmQuitClean: () => ipcRenderer.send('project:confirmQuitClean'),
+    consumePendingOpenFile: () => ipcRenderer.invoke('project:consumePendingOpenFile'),
+    onOpenExternalFile: (
+      cb: (payload: { filePath: string; name: string; bytes: Uint8Array }) => void,
+    ) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        payload: { filePath: string; name: string; bytes: Uint8Array },
+      ) => cb(payload);
+      ipcRenderer.on('project:open-external-file', listener);
+      return () => {
+        ipcRenderer.removeListener('project:open-external-file', listener);
+      };
+    },
   },
   export: {
     writeBundle: (folderName: string, files: BundleExportFile[]) =>

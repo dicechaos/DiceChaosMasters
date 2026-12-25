@@ -11,7 +11,12 @@ import { UpdateModal } from './components/UpdateModal';
 import { UpdateToast } from './components/UpdateToast';
 import { Viewport3D } from './components/Viewport3D';
 import { getDieInstanceLabel, getProjectDieOrder } from './engine/presets';
-import { confirmQuitClean, subscribeSaveAndQuit } from './platform/desktopBridge';
+import {
+  confirmQuitClean,
+  consumePendingOpenFile,
+  subscribeOpenExternalFile,
+  subscribeSaveAndQuit,
+} from './platform/desktopBridge';
 import { useDiceStore } from './store/useDiceStore';
 
 export function App() {
@@ -41,14 +46,46 @@ export function App() {
     };
   }, [initFonts, initThemeSync, initUpdater]);
 
-  // Desktop save-before-quit hook from Electron close guard
+  // Desktop save-before-quit & OS .dcproj double-click open hooks
   useEffect(() => {
-    return subscribeSaveAndQuit(async () => {
+    const stopQuit = subscribeSaveAndQuit(async () => {
       const ok = await useDiceStore.getState().saveProjectFile(false);
       if (ok) {
         confirmQuitClean();
       }
     });
+
+    const handleExternalOpen = async (payload: {
+      filePath: string;
+      name: string;
+      bytes: Uint8Array;
+    }) => {
+      const state = useDiceStore.getState();
+      if (
+        state.isDirty &&
+        typeof window !== 'undefined' &&
+        typeof window.confirm === 'function' &&
+        !window.confirm(`You have unsaved changes. Discard them and open "${payload.name}"?`)
+      ) {
+        return;
+      }
+      await state.loadProjectFile(payload.bytes, payload.filePath);
+    };
+
+    const stopExternalOpen = subscribeOpenExternalFile((payload) => {
+      void handleExternalOpen(payload);
+    });
+
+    void consumePendingOpenFile().then((pending) => {
+      if (pending) {
+        void handleExternalOpen(pending);
+      }
+    });
+
+    return () => {
+      stopQuit();
+      stopExternalOpen();
+    };
   }, []);
 
   // Global maker keyboard shortcuts
@@ -66,12 +103,12 @@ export function App() {
 
       if (ctrlOrMeta) {
         const key = event.key.toLowerCase();
-        if (key === 'z' && !event.shiftKey) {
+        if (key === 'z' && !event.shiftKey && !inEditable) {
           event.preventDefault();
           state.undo();
           return;
         }
-        if (key === 'y' || (key === 'z' && event.shiftKey)) {
+        if ((key === 'y' || (key === 'z' && event.shiftKey)) && !inEditable) {
           event.preventDefault();
           state.redo();
           return;
@@ -110,7 +147,7 @@ export function App() {
         Boolean(state.pendingRemoveDiceIds);
 
       if (event.key === 'Escape') {
-        if (state.contextMenu) {
+        if (state.contextMenu || anyModalOpen) {
           return;
         }
         if (state.tourOpen) {
@@ -118,16 +155,16 @@ export function App() {
           state.closeTour();
           return;
         }
-        if (!inEditable && !anyModalOpen && state.project.selectedDice.length > 1) {
+        if (!inEditable && state.project.selectedDice.length > 1) {
           event.preventDefault();
           state.selectDiceGroup('single');
           return;
         }
       }
 
-      if (inEditable || ctrlOrMeta || event.altKey) return;
+      if (inEditable || ctrlOrMeta || event.altKey || anyModalOpen) return;
 
-      if (event.key === 'Delete' && !anyModalOpen) {
+      if (event.key === 'Delete') {
         event.preventDefault();
         state.requestRemoveDice(state.project.selectedDice);
         return;

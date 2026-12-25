@@ -144,8 +144,17 @@ function startSafeTriangleBridge(submenu: HTMLElement, clientX: number, clientY:
 }
 
 export function StudioContextMenu() {
-  const project = useDiceStore((s) => s.project);
   const contextMenu = useDiceStore((s) => s.contextMenu);
+  if (!contextMenu) return null;
+  return <StudioContextMenuOpen contextMenu={contextMenu} />;
+}
+
+function StudioContextMenuOpen({
+  contextMenu,
+}: {
+  contextMenu: StudioContextMenuTarget;
+}) {
+  const project = useDiceStore((s) => s.project);
   const selectDie = useDiceStore((s) => s.selectDie);
   const setViewportMode = useDiceStore((s) => s.setViewportMode);
   const updateDiceSettings = useDiceStore((s) => s.updateDiceSettings);
@@ -428,7 +437,7 @@ export function StudioContextMenu() {
     };
   }, [contextMenu, closeMenu, supportsNativePopover]);
 
-  const dieOrder = getProjectDieOrder(project);
+  const dieOrder = useMemo(() => getProjectDieOrder(project), [project]);
   const selectedDice = useMemo(
     () => normalizeSelectedDice(project.selectedDice, project.activeDie, dieOrder),
     [project.selectedDice, project.activeDie, dieOrder],

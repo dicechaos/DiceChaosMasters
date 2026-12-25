@@ -7,6 +7,9 @@ import {
   type EmbeddedExtraFont,
 } from '../engine/exporters/projectArchive';
 import {
+  resolveDieTypography,
+} from '../engine/generator';
+import {
   BUNDLED_FONTS,
   DIE_DISPLAY_NAMES,
   DIE_ORDER,
@@ -53,6 +56,7 @@ import type {
   FontEntry,
   GeneratedDieResult,
   InspectorTab,
+  MeshDetailLevel,
   ResinPreviewPreset,
   SetPresetId,
   SetTemplateId,
@@ -79,6 +83,137 @@ let contextMenuSeq = 0;
 let inspectorFocusSeq = 0;
 let activeExportBlobUrl: string | null = null;
 let exportRunSeq = 0;
+
+interface CachedDieGeometryEntry {
+  baseSig: string;
+  blankSig: string | null;
+  detail: MeshDetailLevel;
+  hasBlank: boolean;
+  hasSupports: boolean;
+  result: GeneratedDieResult;
+}
+
+const dieGeometryCache = new Map<string, CachedDieGeometryEntry>();
+const MAX_CACHED_DICE = 64;
+
+function isCancelledWorkerError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'CancelledError';
+}
+
+function confirmDiscardUnsaved(actionDescription: string): boolean {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') {
+    return true;
+  }
+  return window.confirm(`You have unsaved changes. Discard them and ${actionDescription}?`);
+}
+
+function computeDieBlankSignature(dieId: string, project: DiceProjectState): string {
+  const settings = project.dice[dieId];
+  if (!settings) return '';
+  return JSON.stringify({
+    clearanceMm: settings.blankClearanceOverrideMm ?? project.blanks.clearanceMm,
+    bubbleBevelMm: project.blanks.bubbleBevelMm,
+  });
+}
+
+function computeDieBaseSignature(
+  dieId: string,
+  project: DiceProjectState,
+  includeSupports: boolean,
+): string {
+  const settings = project.dice[dieId];
+  if (!settings) return '';
+  const typo = resolveDieTypography(project.typography, settings);
+
+  // Exclude display-only fields (`enabled`, `customLabel`) and blank clearance override (tracked via blankSig)
+  const {
+    enabled: _enabled,
+    customLabel: _label,
+    blankClearanceOverrideMm: _blankOv,
+    ...geomSettings
+  } = settings;
+  void _enabled;
+  void _label;
+  void _blankOv;
+
+  const referencedSvgIds = new Set<string>();
+  if (typo.useHighFaceEmblem && typo.highFaceSvgId) {
+    referencedSvgIds.add(typo.highFaceSvgId);
+  }
+  for (const ov of Object.values(settings.faceOverrides)) {
+    if (ov.svgId) referencedSvgIds.add(ov.svgId);
+  }
+  const svgSig: Record<string, string> = {};
+  for (const svgId of Array.from(referencedSvgIds).sort()) {
+    const asset = project.svgAssets.find((a) => a.id === svgId);
+    if (asset) svgSig[svgId] = asset.svgContent;
+  }
+
+  const uploadedFont = project.uploadedFonts.find((f) => f.id === typo.activeFontId);
+
+  return JSON.stringify({
+    geomSettings,
+    typo,
+    fontLen: uploadedFont?.dataBase64.length ?? 0,
+    svgSig,
+    supports: includeSupports
+      ? {
+          pointDown: project.supports.pointDown,
+          bumperContactWidthMm: project.supports.bumperContactWidthMm,
+          finThicknessMm: project.supports.finThicknessMm,
+          raftThicknessMm: project.supports.raftThicknessMm,
+          liftHeightMm: project.supports.liftHeightMm,
+          bumperGapMm: project.supports.bumperGapMm,
+        }
+      : null,
+  });
+}
+
+function getCachedDieResult(
+  dieId: string,
+  baseSig: string,
+  blankSig: string | null,
+  requiredDetail: MeshDetailLevel,
+  requireBlank: boolean,
+  requireSupports: boolean,
+): CachedDieGeometryEntry | null {
+  const cached = dieGeometryCache.get(dieId);
+  if (!cached) return null;
+  if (cached.baseSig !== baseSig) return null;
+  if (cached.hasSupports !== requireSupports) return null;
+  if (requireBlank && (!cached.hasBlank || cached.blankSig !== blankSig)) return null;
+  if (requiredDetail === 'full' && cached.detail !== 'full') return null;
+  return cached;
+}
+
+function storeCachedDieResult(
+  dieId: string,
+  entry: CachedDieGeometryEntry,
+  activeDieIds: Set<string>,
+): void {
+  // Never overwrite a valid 'full' entry for the exact same signature with a lower-detail 'preview'
+  const existing = dieGeometryCache.get(dieId);
+  if (
+    existing &&
+    existing.baseSig === entry.baseSig &&
+    existing.detail === 'full' &&
+    entry.detail === 'preview' &&
+    existing.hasSupports === entry.hasSupports &&
+    (!entry.hasBlank || (existing.hasBlank && existing.blankSig === entry.blankSig))
+  ) {
+    return;
+  }
+
+  dieGeometryCache.set(dieId, entry);
+  if (dieGeometryCache.size > MAX_CACHED_DICE) {
+    for (const key of dieGeometryCache.keys()) {
+      if (!activeDieIds.has(key)) {
+        dieGeometryCache.delete(key);
+      }
+      if (dieGeometryCache.size <= MAX_CACHED_DICE) break;
+    }
+  }
+}
 
 function replaceExportBlobUrl(
   bytes?: Uint8Array,
@@ -523,7 +658,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
   const commitProjectMutation = (
     nextProject: DiceProjectState,
     historyKey: string | null,
-    regenMode: 'active' | 'tray' | 'both' | 'none' = 'active',
+    regenMode: 'active' | 'tray' | 'none' = 'active',
   ) => {
     const state = get();
     const now = Date.now();
@@ -560,11 +695,6 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
 
     if (regenMode === 'tray' || (regenMode === 'active' && nextProject.viewportMode === 'tray')) {
       void get().regenerateTray();
-    } else if (regenMode === 'both') {
-      void get().regenerateActiveDie();
-      if (nextProject.viewportMode === 'tray') {
-        void get().regenerateTray();
-      }
     } else if (regenMode === 'active') {
       void get().regenerateActiveDie();
     }
@@ -743,33 +873,90 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
 
     regenerateActiveDie: async () => {
       const token = ++activeGenToken;
+      // Invalidate any in-flight tray preview builds so they cannot clobber full activeResult
+      ++trayGenToken;
+      trayBuildingIds.clear();
+      diceWorkerClient.cancelQueuedByTag('tray');
       const { project, systemFonts } = get();
       const order = getProjectDieOrder(project);
       const dieId = project.activeDie in project.dice ? project.activeDie : (order[0] ?? 'd20');
       const dieSettings = project.dice[dieId];
       if (!dieSettings) return;
-      set({ isGenerating: true, generationError: null });
+
+      const includeBlank =
+        project.viewportMode === 'xray' || project.blanks.includeBlanksOnExport;
+      const includeSupports = project.viewportMode === 'supports';
+      const baseSig = computeDieBaseSignature(dieId, project, includeSupports);
+      const blankSig = includeBlank ? computeDieBlankSignature(dieId, project) : null;
+
+      // Instant 0 ms cache hit when exact full-detail mesh already exists
+      const exactHit = getCachedDieResult(
+        dieId,
+        baseSig,
+        blankSig,
+        'full',
+        includeBlank,
+        includeSupports,
+      );
+      if (exactHit) {
+        set((s) => ({
+          activeResult: exactHit.result,
+          trayResults: includeSupports
+            ? s.trayResults
+            : { ...s.trayResults, [dieId]: exactHit.result },
+          isGenerating: false,
+          generationError: null,
+          statusMessage: `${getDieInstanceLabel(dieSettings, project)} ready (${exactHit.result.masterMesh.triangleCount.toLocaleString()} tris, ${
+            exactHit.result.breach.hasBreach ? 'depth warning' : 'caliper verified'
+          })`,
+        }));
+        return;
+      }
+
+      // If a matching tray preview already exists for this die, display it immediately while upgrading to full detail
+      const previewHit = !includeSupports
+        ? getCachedDieResult(dieId, baseSig, blankSig, 'preview', includeBlank, false)
+        : null;
+
+      diceWorkerClient.cancelQueuedByTag('active');
+      set((s) => ({
+        activeResult: previewHit ? previewHit.result : s.activeResult,
+        isGenerating: true,
+        generationError: null,
+      }));
 
       try {
         const effectiveFontId = dieSettings.fontIdOverride ?? project.typography.activeFontId;
         const fontEntry = findFontEntryById(effectiveFontId, project, systemFonts);
         const fontAb = await loadFontArrayBuffer(fontEntry);
-        const includeBlank =
-          project.viewportMode === 'xray' || project.blanks.includeBlanksOnExport;
-        const includeSupports = project.viewportMode === 'supports';
 
         const result = await diceWorkerClient.generateDie(
           dieId,
           project,
+          fontEntry.id,
           fontAb,
           includeBlank,
           includeSupports,
+          { detail: 'full', tag: 'active' },
         );
         if (token !== activeGenToken) return;
 
+        storeCachedDieResult(
+          dieId,
+          {
+            baseSig,
+            blankSig,
+            detail: 'full',
+            hasBlank: includeBlank,
+            hasSupports: includeSupports,
+            result,
+          },
+          new Set(order),
+        );
+
         set((s) => ({
           activeResult: result,
-          trayResults: { ...s.trayResults, [dieId]: result },
+          trayResults: includeSupports ? s.trayResults : { ...s.trayResults, [dieId]: result },
           isGenerating: false,
           generationError: null,
           statusMessage: `${getDieInstanceLabel(dieSettings, project)} ready (${result.masterMesh.triangleCount.toLocaleString()} tris, ${
@@ -777,7 +964,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
           })`,
         }));
       } catch (err) {
-        if (token !== activeGenToken) return;
+        if (token !== activeGenToken || isCancelledWorkerError(err)) return;
         const msg = err instanceof Error ? err.message : String(err);
         set({
           isGenerating: false,
@@ -789,45 +976,125 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
 
     regenerateTray: async () => {
       const token = ++trayGenToken;
+      // Invalidate any in-flight single-die full builds so they cannot clear tray isGenerating
+      ++activeGenToken;
+      diceWorkerClient.cancelQueuedByTag('active');
       const { project, systemFonts, trayResults } = get();
       const order = getProjectDieOrder(project);
+      const orderSet = new Set(order);
       const selectedSet = new Set(
         normalizeSelectedDice(project.selectedDice, project.activeDie, order),
       );
       const trayDice = order.filter(
-        (id) =>
-          Boolean(project.dice[id]) &&
-          (project.dice[id].enabled || selectedSet.has(id) || Boolean(trayResults[id])),
+        (id) => Boolean(project.dice[id]) && (project.dice[id].enabled || selectedSet.has(id)),
       );
-      trayBuildingIds = new Set(trayDice);
-      set({
+
+      // Prune removed dice from cache & trayResults
+      for (const cachedId of Array.from(dieGeometryCache.keys())) {
+        if (!orderSet.has(cachedId)) {
+          dieGeometryCache.delete(cachedId);
+        }
+      }
+
+      const includeBlank = project.blanks.includeBlanksOnExport;
+      const nextTrayResults: Partial<Record<string, GeneratedDieResult>> = {};
+      const staleDice: Array<{ dieId: string; baseSig: string; blankSig: string | null }> = [];
+
+      for (const dieId of trayDice) {
+        const baseSig = computeDieBaseSignature(dieId, project, false);
+        const blankSig = includeBlank ? computeDieBlankSignature(dieId, project) : null;
+        const hit = getCachedDieResult(dieId, baseSig, blankSig, 'preview', includeBlank, false);
+        if (hit) {
+          nextTrayResults[dieId] = hit.result;
+        } else {
+          if (trayResults[dieId]) {
+            // Keep prior mesh visible smoothly until updated replacement arrives
+            nextTrayResults[dieId] = trayResults[dieId];
+          }
+          staleDice.push({ dieId, baseSig, blankSig });
+        }
+      }
+
+      if (staleDice.length === 0) {
+        trayBuildingIds.clear();
+        set((s) => ({
+          trayResults: nextTrayResults,
+          activeResult: nextTrayResults[s.project.activeDie] ?? s.activeResult,
+          isGenerating: false,
+          generationError: null,
+          statusMessage: `${trayDice.length}-die tray ready.`,
+        }));
+        return;
+      }
+
+      diceWorkerClient.cancelQueuedByTag('tray');
+      trayBuildingIds = new Set(staleDice.map((item) => item.dieId));
+      set((s) => ({
+        trayResults: nextTrayResults,
+        activeResult: nextTrayResults[s.project.activeDie] ?? s.activeResult,
         isGenerating: true,
         generationError: null,
-        statusMessage: `Building ${trayDice.length}-die tray…`,
-      });
+        statusMessage:
+          staleDice.length === trayDice.length
+            ? `Building ${trayDice.length}-die tray…`
+            : `Updating ${staleDice.length} of ${trayDice.length} dice…`,
+      }));
 
       try {
-        const { fontsByIdBytes } = await loadFontsForDice(trayDice, project, systemFonts);
+        const staleIds = staleDice.map((item) => item.dieId);
+        const { fontsByIdBytes } = await loadFontsForDice(staleIds, project, systemFonts);
+        if (token !== trayGenToken) return;
 
-        for (const dieId of trayDice) {
-          if (token !== trayGenToken) return;
+        let completedCount = 0;
+        const totalToBuild = staleDice.length;
+
+        const jobs = staleDice.map(async ({ dieId, baseSig, blankSig }) => {
           const dieSettings = project.dice[dieId];
-          if (!dieSettings) continue;
-          const fontId = dieSettings.fontIdOverride ?? project.typography.activeFontId;
-          const fontAb = fontsByIdBytes[fontId];
+          if (!dieSettings) return;
+          const requestedFontId = dieSettings.fontIdOverride ?? project.typography.activeFontId;
+          const fontEntry = findFontEntryById(requestedFontId, project, systemFonts);
+          const fontAb = fontsByIdBytes[requestedFontId];
+
           const res = await diceWorkerClient.generateDie(
             dieId,
             project,
+            fontEntry.id,
             fontAb,
-            project.blanks.includeBlanksOnExport,
+            includeBlank,
             false,
+            { detail: 'preview', tag: 'tray' },
           );
           if (token !== trayGenToken) return;
+
+          storeCachedDieResult(
+            dieId,
+            {
+              baseSig,
+              blankSig,
+              detail: 'preview',
+              hasBlank: includeBlank,
+              hasSupports: false,
+              result: res,
+            },
+            orderSet,
+          );
+          trayBuildingIds.delete(dieId);
+          completedCount += 1;
+
           set((s) => ({
             trayResults: { ...s.trayResults, [dieId]: res },
-            activeResult: dieId === s.project.activeDie ? res : s.activeResult,
+            activeResult:
+              s.project.viewportMode === 'tray' && dieId === s.project.activeDie
+                ? res
+                : s.activeResult,
+            statusMessage:
+              completedCount < totalToBuild
+                ? `Building tray (${completedCount}/${totalToBuild})…`
+                : `${trayDice.length}-die tray ready.`,
           }));
-        }
+        });
+
+        await Promise.all(jobs);
 
         if (token !== trayGenToken) return;
         trayBuildingIds.clear();
@@ -836,7 +1103,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
           statusMessage: `${trayDice.length}-die tray ready.`,
         });
       } catch (err) {
-        if (token !== trayGenToken) return;
+        if (token !== trayGenToken || isCancelledWorkerError(err)) return;
         trayBuildingIds.clear();
         const msg = err instanceof Error ? err.message : String(err);
         set({ isGenerating: false, generationError: msg, statusMessage: `Tray error: ${msg}` });
@@ -1587,7 +1854,12 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
           offsetYMm: 0,
           rotationDeg: 0,
         };
-        prevOverrides[faceId] = { ...existing, ...patch };
+        const pruned = pruneFaceOverride({ ...existing, ...patch });
+        if (pruned) {
+          prevOverrides[faceId] = pruned;
+        } else {
+          delete prevOverrides[faceId];
+        }
       }
 
       const patchKeys = patch ? Object.keys(patch).sort().join(',') : 'reset';
@@ -1837,6 +2109,9 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       for (const file of files) {
         const lower = file.name.toLowerCase();
         if (lower.endsWith('.dcproj')) {
+          if (get().isDirty && !confirmDiscardUnsaved(`open "${file.name}"`)) {
+            continue;
+          }
           const buf = await file.arrayBuffer();
           await get().loadProjectFile(new Uint8Array(buf), null);
         } else if (lower.endsWith('.ttf') || lower.endsWith('.otf')) {
@@ -1974,6 +2249,9 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     },
 
     openProjectDialog: async () => {
+      if (get().isDirty && !confirmDiscardUnsaved('open another project')) {
+        return;
+      }
       const res = await openProjectFromDisk();
       if (res.canceled || !res.bytes) return;
       await get().loadProjectFile(res.bytes, res.filePath ?? null);
@@ -1993,8 +2271,12 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       }
 
       lastHistoryActionKey = null;
+      ++activeGenToken;
       ++trayGenToken;
       trayBuildingIds.clear();
+      dieGeometryCache.clear();
+      diceWorkerClient.cancelQueuedByTag('active');
+      diceWorkerClient.cancelQueuedByTag('tray');
       set({
         project: parsed,
         selectedFaceId: parsed.selectedFaceId ?? null,
@@ -2028,6 +2310,9 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     },
 
     resetProject: () => {
+      if (get().isDirty && !confirmDiscardUnsaved('reset the workspace')) {
+        return;
+      }
       if (autoSaveTimer) {
         clearTimeout(autoSaveTimer);
         autoSaveTimer = null;
@@ -2035,8 +2320,12 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       replaceExportBlobUrl();
       const next = createDefaultProjectState('standard');
       lastHistoryActionKey = null;
+      ++activeGenToken;
       ++trayGenToken;
       trayBuildingIds.clear();
+      dieGeometryCache.clear();
+      diceWorkerClient.cancelQueuedByTag('active');
+      diceWorkerClient.cancelQueuedByTag('tray');
       set({
         project: next,
         selectedFaceId: null,
@@ -2182,7 +2471,20 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     },
     dismissUpdateToast: (key) => set({ dismissedUpdateToastKey: key }),
 
-    openTour: (step = 0) => set({ tourOpen: true, tourStep: step }),
+    openTour: (step = 0) => {
+      const targetTab = step === 1 ? 'typography' : step === 2 ? 'blanks' : step === 4 ? 'export' : 'shape';
+      const targetMode = step === 2 ? 'xray' : step === 4 ? 'supports' : 'single';
+      set((s) => ({
+        tourOpen: true,
+        tourStep: step,
+        project: {
+          ...s.project,
+          activeTab: step === 3 ? s.project.activeTab : targetTab,
+          viewportMode: targetMode,
+        },
+      }));
+      void get().regenerateActiveDie();
+    },
 
     closeTour: () => set({ tourOpen: false }),
 
@@ -2192,7 +2494,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
 
     setExportModalOpen: (open) =>
       set((s) => {
-        if (open) replaceExportBlobUrl();
+        replaceExportBlobUrl();
         return {
           exportModalOpen: open,
           exportScope: open ? 'enabled' : s.exportScope,

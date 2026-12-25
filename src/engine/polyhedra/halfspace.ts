@@ -297,14 +297,16 @@ export function extractPolyhedronEdges(faces: ClippedFace[]): PolyEdge[] {
 
 /**
  * Appends exact edge-bevel half-space planes for crisp edges (skipping gentle curve facets).
+ * Accepts optional pre-clipped `precomputedBaseFaces` to avoid redundant O(N^2) clipping.
  */
 export function applyEdgeChamfers(
   planes: HalfSpacePlane[],
   chamferMm: number,
+  precomputedBaseFaces?: ClippedFace[],
 ): HalfSpacePlane[] {
   if (chamferMm <= 0.005) return planes;
 
-  const baseFaces = clipHalfSpaces(planes);
+  const baseFaces = precomputedBaseFaces ?? clipHalfSpaces(planes);
   const edges = extractPolyhedronEdges(baseFaces);
   const chamferPlanes: HalfSpacePlane[] = [];
 

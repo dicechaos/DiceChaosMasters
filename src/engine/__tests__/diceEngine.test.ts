@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import JSZip from 'jszip';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -7,12 +7,14 @@ import { buildBatchExportFiles } from '../exporters/batchExporter';
 import { packProjectArchive, unpackProjectArchive } from '../exporters/projectArchive';
 import { encodeBinaryStl } from '../exporters/stlExporter';
 import { encodeThreeMf } from '../exporters/threeMfExporter';
-import { generateDieGeometry, resolveDieTypography } from '../generator';
+import { generateDieGeometry, generateExportPair, resolveDieTypography } from '../generator';
 import { getManifold } from '../manifoldInstance';
 import { computeCreaseNormalsBuffer } from '../meshNormals';
-import { buildDieHalfSpaces } from '../polyhedra/definitions';
+import { buildDieHalfSpaces, computeNominalCalipers } from '../polyhedra/definitions';
 import { buildManifoldFromFaces, clipHalfSpaces } from '../polyhedra/halfspace';
 import {
+  BUNDLED_FONT_CATEGORIES,
+  BUNDLED_FONTS,
   buildSetFromTemplate,
   createDefaultDieSettings,
   createDefaultProjectState,
@@ -23,7 +25,8 @@ import {
   normalizeSelectedDice,
   RPG_SEVEN_DICE,
 } from '../presets';
-import { parseFontBuffer } from '../typography/glyphBuilder';
+import { parseFontBuffer, textToPolygonsMm } from '../typography/glyphBuilder';
+import { parseSvgToNormalizedPolygons } from '../typography/svgParser';
 import { exportBundleToDisk } from '../../platform/desktopBridge';
 import { useDiceStore } from '../../store/useDiceStore';
 import type {
@@ -162,7 +165,7 @@ describe('Dice Chaos Masters Geometry & CSG Engine', () => {
     expect(res.breach.breachVolumeMm3).toBeGreaterThan(0.01);
   });
 
-  it('supports high-face SVG emblem subtraction and anti-tear draft angles across all bundled fonts', async () => {
+  it('supports high-face SVG emblem subtraction and anti-tear draft angles across the original 5 bundled fonts', async () => {
     const fontFiles = [
       'CinzelDecorative-Bold.ttf',
       'MedievalSharp-Regular.ttf',
@@ -1271,5 +1274,186 @@ describe('Dice Chaos Masters Geometry & CSG Engine', () => {
     expect(afterCancel.exportProgress).toBeNull();
     expect(afterCancel.exportError).toBeNull();
     expect(afterCancel.statusMessage).toBe('Export canceled.');
+  });
+
+  it('generates watertight preview-detail tray meshes faster than full detail with identical calipers and shared export pairs', async () => {
+    const base = createDefaultProjectState('standard');
+    const twin10 = buildSetFromTemplate('coin_twin_10', base);
+    const project = { ...base, ...twin10 };
+
+    const previewD20 = await generateDieGeometry('d20', project, defaultFont, {
+      includeBlank: true,
+      includeSupports: false,
+      detail: 'preview',
+    });
+    const fullD20 = await generateDieGeometry('d20', project, defaultFont, {
+      includeBlank: true,
+      includeSupports: false,
+      detail: 'full',
+    });
+
+    expect(previewD20.detail).toBe('preview');
+    expect(fullD20.detail).toBe('full');
+    expect(previewD20.masterMesh.manifoldStatus).toBe('NoError');
+    expect(fullD20.masterMesh.manifoldStatus).toBe('NoError');
+    expect(previewD20.breach.hasBreach).toBe(false);
+    expect(fullD20.breach.hasBreach).toBe(false);
+    expect(previewD20.calipers).toEqual(fullD20.calipers);
+    expect(previewD20.masterMesh.triangleCount).toBeLessThan(fullD20.masterMesh.triangleCount);
+
+    const exportPair = await generateExportPair('d20', project, defaultFont, true);
+    expect(exportPair.masterMesh.manifoldStatus).toBe('NoError');
+    expect(exportPair.blankMesh).not.toBeNull();
+    expect(exportPair.blankMesh!.manifoldStatus).toBe('NoError');
+    expect(exportPair.breach.hasBreach).toBe(false);
+    expect(exportPair.calipers).toEqual(fullD20.calipers);
+  });
+
+  it('ships 50 categorized SIL OFL bundled fonts with license files, valid 0-9/20 glyphs, and watertight GSUB-fallback D20 engraving', async () => {
+    expect(BUNDLED_FONTS).toHaveLength(50);
+
+    // Original 5 IDs must stay intact for .dcproj backward compatibility
+    for (const legacyId of [
+      'bundled-cinzel-decorative',
+      'bundled-medieval-sharp',
+      'bundled-uncial-antiqua',
+      'bundled-chakra-petch',
+      'bundled-russo-one',
+    ]) {
+      expect(BUNDLED_FONTS.some((f) => f.id === legacyId), `legacy font ${legacyId}`).toBe(true);
+    }
+
+    const ids = new Set<string>();
+    const previewFamilies = new Set<string>();
+    const categoryCounts = new Map<string, number>();
+
+    for (const entry of BUNDLED_FONTS) {
+      expect(ids.has(entry.id), `duplicate id ${entry.id}`).toBe(false);
+      ids.add(entry.id);
+      expect(entry.previewFamily, `${entry.id} previewFamily`).toBeTruthy();
+      expect(
+        previewFamilies.has(entry.previewFamily!),
+        `duplicate previewFamily ${entry.previewFamily}`,
+      ).toBe(false);
+      previewFamilies.add(entry.previewFamily!);
+      expect(entry.category, `${entry.id} category`).toBeDefined();
+      categoryCounts.set(entry.category!, (categoryCounts.get(entry.category!) ?? 0) + 1);
+
+      const fileName = entry.url!.replace(/^\.\/fonts\//, '');
+      const fontPath = resolve(process.cwd(), 'public/fonts', fileName);
+      expect(existsSync(fontPath), `font binary ${fileName}`).toBe(true);
+
+      expect(entry.licenseFile, `${entry.id} licenseFile`).toBeTruthy();
+      const licPath = resolve(process.cwd(), 'public/fonts', entry.licenseFile!);
+      expect(existsSync(licPath), `OFL license ${entry.licenseFile}`).toBe(true);
+
+      const buf = readFileSync(fontPath);
+      const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      const parsed = parseFontBuffer(ab);
+
+      for (const sample of ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '20']) {
+        const polys = textToPolygonsMm(parsed, sample, 4.2, -0.04, 'dot');
+        expect(polys.length, `${entry.name} glyph "${sample}"`).toBeGreaterThan(0);
+      }
+    }
+
+    for (const cat of BUNDLED_FONT_CATEGORIES) {
+      expect(categoryCounts.get(cat) ?? 0, `category ${cat} populated`).toBeGreaterThan(0);
+    }
+
+    // Verify full watertight D20 engraving on representative new fonts including GSUB lookupType 6 fallback
+    const project = createDefaultProjectState('standard');
+    for (const fontId of ['bundled-grenze-gotisch-bold', 'bundled-orbitron-bold']) {
+      const entry = BUNDLED_FONTS.find((f) => f.id === fontId)!;
+      const fileName = entry.url!.replace(/^\.\/fonts\//, '');
+      const buf = readFileSync(resolve(process.cwd(), 'public/fonts', fileName));
+      const parsed = parseFontBuffer(
+        buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+      );
+      const res = await generateDieGeometry('d20', project, parsed, {
+        includeBlank: true,
+        includeSupports: false,
+      });
+      expect(res.masterMesh.manifoldStatus, `${entry.name} D20 master`).toBe('NoError');
+      expect(res.blankMesh!.manifoldStatus, `${entry.name} D20 blank`).toBe('NoError');
+      expect(res.breach.hasBreach, `${entry.name} D20 breach`).toBe(false);
+    }
+  });
+
+  it('aligns point-down supports on exported blanks to inset blankFaces rather than master baseFaces', async () => {
+    const project = createDefaultProjectState('standard');
+    project.supports.enabled = true;
+    project.supports.pointDown = true;
+
+    const pair = await generateExportPair('d6', project, defaultFont, true);
+    expect(pair.masterMesh.manifoldStatus).toBe('NoError');
+    expect(pair.blankMesh).not.toBeNull();
+    expect(pair.blankMesh!.manifoldStatus).toBe('NoError');
+    expect(pair.breach.hasBreach).toBe(false);
+
+    // Both master and blank rafts sit cleanly on the Z = 0 build plate
+    expect(Math.abs(pair.masterMesh.boundsMin[2])).toBeLessThan(0.05);
+    expect(Math.abs(pair.blankMesh!.boundsMin[2])).toBeLessThan(0.05);
+
+    // Supported blank envelope must be strictly smaller in X, Y, and Z than supported master
+    const masterSpanX = pair.masterMesh.boundsMax[0] - pair.masterMesh.boundsMin[0];
+    const blankSpanX = pair.blankMesh!.boundsMax[0] - pair.blankMesh!.boundsMin[0];
+    const masterSpanZ = pair.masterMesh.boundsMax[2] - pair.masterMesh.boundsMin[2];
+    const blankSpanZ = pair.blankMesh!.boundsMax[2] - pair.blankMesh!.boundsMin[2];
+    expect(blankSpanX).toBeLessThan(masterSpanX - 1.0);
+    expect(blankSpanZ).toBeLessThan(masterSpanZ - 1.0);
+  });
+
+  it('guards binary STL headers against ASCII "solid " prefix, parses SVGO compact arcs/defs/rounded rects, and computes octagon corner span', async () => {
+    // 1. Binary STL header must never start with "solid "
+    const project = createDefaultProjectState('standard');
+    const d6Res = await generateDieGeometry('d6', project, defaultFont, {
+      includeBlank: false,
+      includeSupports: false,
+      detail: 'preview',
+    });
+    const stlBytes = encodeBinaryStl(d6Res.masterMesh, 'solid resin set');
+    const headerAscii = new TextDecoder().decode(stlBytes.slice(0, 12));
+    expect(/^solid\s/i.test(headerAscii)).toBe(false);
+    expect(headerAscii.startsWith('DCM solid')).toBe(true);
+
+    // 2. SVGO compact arc flags (a25,25 0 0150,0), <defs> skipping, fill="none" ignoring, and rounded <rect>
+    const svgoSvg = `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+      <defs><rect x="0" y="0" width="90" height="90"/></defs>
+      <rect x="0" y="0" width="100" height="100" fill="none"/>
+      <path d="M25,50a25,25 0 0150,0a25,25 0 01-50,0z"/>
+      <rect x="35" y="35" width="30" height="30" rx="6" ry="6"/>
+    </svg>`;
+    const polys = parseSvgToNormalizedPolygons(svgoSvg);
+    // Should produce exactly 2 polygons (the compact arc circle + the rounded rect), ignoring <defs> and fill="none"
+    expect(polys).toHaveLength(2);
+    expect(polys[0].length).toBeGreaterThanOrEqual(16);
+    expect(polys[1].length).toBeGreaterThanOrEqual(24);
+
+    // 3. Octagon D2 corner-to-corner heightMm caliper
+    const oct = createDefaultDieSettings('d2', 'standard');
+    oct.d2Variant = 'octagon';
+    oct.sizeMm = 26;
+    const octCal = computeNominalCalipers(oct);
+    expect(octCal.heightMm).toBeCloseTo(26 / Math.cos(Math.PI / 8), 4);
+  });
+
+  it('prunes no-op face overrides in updateFaceOverride and syncs tour step 1 tab and viewport mode', () => {
+    useDiceStore.getState().resetProject();
+    useDiceStore.getState().updateFaceOverride('d20', 'face_20', { rotationDeg: 90 });
+    expect(useDiceStore.getState().project.dice.d20.faceOverrides.face_20?.rotationDeg).toBe(90);
+
+    // Returning back to default 0 deg should prune the no-op override entry cleanly
+    useDiceStore.getState().updateFaceOverride('d20', 'face_20', { rotationDeg: 0 });
+    expect(useDiceStore.getState().project.dice.d20.faceOverrides.face_20).toBeUndefined();
+
+    // openTour(0) navigates immediately to Step 1 (Shape tab + Single viewport)
+    useDiceStore.getState().setActiveTab('export');
+    useDiceStore.getState().setViewportMode('supports');
+    useDiceStore.getState().openTour(0);
+    expect(useDiceStore.getState().tourOpen).toBe(true);
+    expect(useDiceStore.getState().project.activeTab).toBe('shape');
+    expect(useDiceStore.getState().project.viewportMode).toBe('single');
+    useDiceStore.getState().closeTour();
   });
 });

@@ -1,8 +1,21 @@
 import JSZip from 'jszip';
-import type { UpdaterPreferencesPatch, UpdateStateSnapshot } from '../types/desktop';
+import type {
+  BundleExportFile,
+  UpdaterPreferencesPatch,
+  UpdateStateSnapshot,
+} from '../types/desktop';
 import type { FontEntry } from '../types/dice';
 
 const inMemoryFontCache = new Map<string, ArrayBuffer>();
+let webBeforeUnloadAttached = false;
+let webDocumentDirty = false;
+
+function handleWebBeforeUnload(event: BeforeUnloadEvent): string | undefined {
+  if (!webDocumentDirty) return undefined;
+  event.preventDefault();
+  event.returnValue = '';
+  return '';
+}
 
 export function isDesktopRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.api?.isDesktop);
@@ -89,17 +102,21 @@ export function cacheFontBytes(fontId: string, ab: ArrayBuffer): void {
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
-  if (window.api) {
-    await window.api.shell.openExternal(url);
+  if (hasDesktopApi()) {
+    await window.api!.shell.openExternal(url);
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+  } catch {
     return;
   }
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-export interface BundleFilePayload {
-  relativePath: string;
-  bytes: Uint8Array;
-}
+export type BundleFilePayload = BundleExportFile;
 
 export async function openProjectFromDisk(): Promise<{
   canceled: boolean;
@@ -107,8 +124,8 @@ export async function openProjectFromDisk(): Promise<{
   name?: string;
   bytes?: Uint8Array;
 }> {
-  if (window.api) {
-    return window.api.project.openDialog();
+  if (hasDesktopApi()) {
+    return window.api!.project.openDialog();
   }
   return { canceled: true };
 }
@@ -122,8 +139,8 @@ export async function saveProjectToDisk(
   filePath?: string;
   name?: string;
 }> {
-  if (window.api) {
-    return window.api.project.saveDialog(suggestedName, bytes, existingPath);
+  if (hasDesktopApi()) {
+    return window.api!.project.saveDialog(suggestedName, bytes, existingPath);
   }
   triggerBrowserDownload(suggestedName, bytes, 'application/zip');
   return { canceled: false, name: suggestedName };
@@ -133,9 +150,9 @@ export async function autoSaveProjectToDisk(
   filePath: string,
   bytes: Uint8Array,
 ): Promise<boolean> {
-  if (!window.api) return false;
+  if (!hasDesktopApi()) return false;
   try {
-    return await window.api.project.autoSave(filePath, bytes);
+    return await window.api!.project.autoSave(filePath, bytes);
   } catch {
     return false;
   }
@@ -148,20 +165,60 @@ export function syncWindowDirtyState(state: {
 }): void {
   if (hasDesktopApi()) {
     window.api!.project.setDirtyState(state);
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  webDocumentDirty = Boolean(state.isDirty);
+  if (webDocumentDirty && !webBeforeUnloadAttached) {
+    window.addEventListener('beforeunload', handleWebBeforeUnload);
+    webBeforeUnloadAttached = true;
+  } else if (!webDocumentDirty && webBeforeUnloadAttached) {
+    window.removeEventListener('beforeunload', handleWebBeforeUnload);
+    webBeforeUnloadAttached = false;
+  }
+  if (typeof document !== 'undefined') {
+    const baseTitle = state.setName?.trim()
+      ? `${state.setName.trim()} — Dice Chaos Masters`
+      : 'Dice Chaos Masters — Parametric Polyhedral Die & Insert Blank Studio';
+    document.title = webDocumentDirty ? `* ${baseTitle}` : baseTitle;
   }
 }
 
 export function subscribeSaveAndQuit(cb: () => void): () => void {
-  if (window.api) {
-    return window.api.project.onSaveAndQuit(cb);
+  if (hasDesktopApi()) {
+    return window.api!.project.onSaveAndQuit(cb);
   }
   return () => {};
 }
 
 export function confirmQuitClean(): void {
-  if (window.api) {
-    window.api.project.confirmQuitClean();
+  if (hasDesktopApi()) {
+    window.api!.project.confirmQuitClean();
   }
+}
+
+export async function consumePendingOpenFile(): Promise<{
+  filePath: string;
+  name: string;
+  bytes: Uint8Array;
+} | null> {
+  if (hasDesktopApi() && window.api?.project.consumePendingOpenFile) {
+    try {
+      return await window.api.project.consumePendingOpenFile();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function subscribeOpenExternalFile(
+  cb: (payload: { filePath: string; name: string; bytes: Uint8Array }) => void,
+): () => void {
+  if (hasDesktopApi() && window.api?.project.onOpenExternalFile) {
+    return window.api.project.onOpenExternalFile(cb);
+  }
+  return () => {};
 }
 
 export async function getUpdaterState(): Promise<UpdateStateSnapshot | null> {

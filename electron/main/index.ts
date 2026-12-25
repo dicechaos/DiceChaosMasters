@@ -1,8 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, session, shell } from 'electron';
 import { electronApp, is, optimizer } from '@electron-toolkit/utils';
+import { randomBytes } from 'crypto';
 import { existsSync, mkdirSync, promises as fs } from 'fs';
 import { homedir } from 'os';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'path';
+import { pathToFileURL } from 'url';
 import type { UpdaterPreferencesPatch } from '../../src/types/desktop';
 import { StudioUpdaterController } from './updater';
 
@@ -16,7 +18,59 @@ const allowedFontPaths = new Set<string>();
 const knownProjectPaths = new Set<string>();
 const dirtyByContentsId = new Map<number, DirtyState>();
 const forceCloseIds = new Set<number>();
+const closingPromptIds = new Set<number>();
+let isQuittingApp = false;
+let pendingExternalProjectPath: string | null = null;
 let updaterController: StudioUpdaterController | null = null;
+
+function extractDcprojPath(argv: readonly string[]): string | null {
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg || arg.startsWith('-')) continue;
+    if (/\.dcproj$/i.test(arg)) {
+      const candidate = resolve(arg);
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+async function readExternalProjectPayload(filePath: string): Promise<{
+  filePath: string;
+  name: string;
+  bytes: Uint8Array;
+} | null> {
+  const resolved = resolve(filePath);
+  if (!/\.dcproj$/i.test(resolved) || !existsSync(resolved)) {
+    return null;
+  }
+  try {
+    const buf = await fs.readFile(resolved);
+    knownProjectPaths.add(resolved);
+    return {
+      filePath: resolved,
+      name: basename(resolved),
+      bytes: Uint8Array.from(buf),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function dispatchExternalProjectToWindow(filePath: string): Promise<void> {
+  const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+  if (!win || win.webContents.isLoading()) {
+    pendingExternalProjectPath = resolve(filePath);
+    return;
+  }
+  const payload = await readExternalProjectPayload(filePath);
+  if (!payload) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+  win.webContents.send('project:open-external-file', payload);
+}
 
 function hasDirtyWindows(): boolean {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -55,7 +109,7 @@ async function writeFileAtomic(targetPath: string, data: Buffer): Promise<void> 
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString('hex')}`;
   try {
     await fs.writeFile(tmpPath, data);
     await fs.rename(tmpPath, targetPath);
@@ -69,12 +123,18 @@ async function writeFileAtomic(targetPath: string, data: Buffer): Promise<void> 
   }
 }
 
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
 function sanitizeSegment(raw: string, fallback = 'export'): string {
-  const cleaned = raw
+  const str = typeof raw === 'string' ? raw : '';
+  let cleaned = str
     .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
     .replace(/^[.\s]+|[.\s]+$/g, '');
   if (!cleaned || cleaned === '.' || cleaned === '..') {
     return fallback;
+  }
+  if (WINDOWS_RESERVED_NAME_RE.test(cleaned)) {
+    cleaned = `_${cleaned}`;
   }
   return cleaned;
 }
@@ -114,8 +174,19 @@ async function walkFontsDir(
   depth: number,
   seenNames: Set<string>,
   results: Array<{ id: string; name: string; family: string; filePath: string }>,
+  visitedDirs: Set<string> = new Set(),
 ): Promise<void> {
   if (depth > 4 || results.length >= 600) return;
+
+  let realDir: string;
+  try {
+    realDir = await fs.realpath(dir);
+  } catch {
+    return;
+  }
+  if (visitedDirs.has(realDir)) return;
+  visitedDirs.add(realDir);
+
   let entries;
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
@@ -126,11 +197,23 @@ async function walkFontsDir(
   for (const entry of entries) {
     if (results.length >= 600) break;
     const fullPath = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      await walkFontsDir(fullPath, depth + 1, seenNames, results);
+    let isDir = entry.isDirectory();
+    let isFile = entry.isFile();
+    if (entry.isSymbolicLink()) {
+      try {
+        const stat = await fs.stat(fullPath);
+        isDir = stat.isDirectory();
+        isFile = stat.isFile();
+      } catch {
+        continue;
+      }
+    }
+
+    if (isDir) {
+      await walkFontsDir(fullPath, depth + 1, seenNames, results, visitedDirs);
       continue;
     }
-    if (!entry.isFile()) continue;
+    if (!isFile) continue;
     const ext = extname(entry.name).toLowerCase();
     if (ext !== '.ttf' && ext !== '.otf') continue;
 
@@ -159,9 +242,8 @@ async function walkFontsDir(
 function resolveAppIcon(): Electron.NativeImage | string | undefined {
   const ext = process.platform === 'win32' ? 'ico' : 'png';
   const candidates = [
-    join(process.resourcesPath, `icon.${ext}`),
-    join(process.resourcesPath, 'icon.png'),
     join(app.getAppPath(), 'resources', `icon.${ext}`),
+    join(app.getAppPath(), 'resources', 'icon.png'),
     join(app.getAppPath(), 'build', `icon.${ext}`),
     join(app.getAppPath(), 'build', 'icon.png'),
   ];
@@ -213,36 +295,54 @@ function createWindow(): BrowserWindow {
     if (forceCloseIds.has(wcId)) {
       forceCloseIds.delete(wcId);
       dirtyByContentsId.delete(wcId);
+      closingPromptIds.delete(wcId);
       return;
     }
 
     const state = dirtyByContentsId.get(wcId);
     if (!state?.isDirty) {
       dirtyByContentsId.delete(wcId);
+      closingPromptIds.delete(wcId);
       return;
     }
 
     event.preventDefault();
-    void (async () => {
-      const targetName = state.filePath
-        ? basename(state.filePath)
-        : state.setName || 'Untitled Dice Set';
-      const result = await dialog.showMessageBox(mainWindow, {
-        type: 'question',
-        buttons: ['Save & Quit', "Don't Save", 'Cancel'],
-        defaultId: 0,
-        cancelId: 2,
-        noLink: true,
-        title: 'Unsaved Changes',
-        message: `Save changes to "${targetName}" before closing?`,
-        detail: 'Unsaved parameter, font, or face edits will be lost if you close without saving.',
-      });
+    if (closingPromptIds.has(wcId)) {
+      return;
+    }
+    closingPromptIds.add(wcId);
 
-      if (result.response === 0) {
-        mainWindow.webContents.send('project:save-and-quit');
-      } else if (result.response === 1) {
-        forceCloseIds.add(wcId);
-        mainWindow.close();
+    void (async () => {
+      try {
+        const targetName = state.filePath
+          ? basename(state.filePath)
+          : state.setName || 'Untitled Dice Set';
+        const result = await dialog.showMessageBox(mainWindow, {
+          type: 'question',
+          buttons: ['Save & Quit', "Don't Save", 'Cancel'],
+          defaultId: 0,
+          cancelId: 2,
+          noLink: true,
+          title: 'Unsaved Changes',
+          message: `Save changes to "${targetName}" before closing?`,
+          detail: 'Unsaved parameter, font, or face edits will be lost if you close without saving.',
+        });
+
+        if (mainWindow.isDestroyed()) return;
+
+        if (result.response === 0) {
+          mainWindow.webContents.send('project:save-and-quit');
+        } else if (result.response === 1) {
+          forceCloseIds.add(wcId);
+          mainWindow.close();
+          if (isQuittingApp && process.platform === 'darwin') {
+            app.quit();
+          }
+        } else {
+          isQuittingApp = false;
+        }
+      } finally {
+        closingPromptIds.delete(wcId);
       }
     })();
   });
@@ -259,16 +359,31 @@ function createWindow(): BrowserWindow {
     return { action: 'deny' };
   });
 
-  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+  const isAllowedNavigationUrl = (targetUrl: string): boolean => {
     const devUrl = process.env['ELECTRON_RENDERER_URL'];
-    if (is.dev && devUrl && targetUrl.startsWith(devUrl)) {
-      return;
+    if (is.dev && devUrl) {
+      try {
+        if (new URL(targetUrl).origin === new URL(devUrl).origin) {
+          return true;
+        }
+      } catch {
+        // Fall through to deny malformed URL
+      }
     }
-    const rendererDirUrl = `file:///${resolve(__dirname, '../renderer').replace(/\\/g, '/')}`;
-    if (targetUrl.replace(/\\/g, '/').startsWith(rendererDirUrl)) {
-      return;
+    const rendererDirUrl = pathToFileURL(resolve(__dirname, '../renderer') + sep).href;
+    return targetUrl.startsWith(rendererDirUrl);
+  };
+
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAllowedNavigationUrl(targetUrl)) {
+      event.preventDefault();
     }
-    event.preventDefault();
+  });
+
+  mainWindow.webContents.on('will-redirect', (event, targetUrl) => {
+    if (!isAllowedNavigationUrl(targetUrl)) {
+      event.preventDefault();
+    }
   });
 
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
@@ -383,7 +498,8 @@ function registerIpcHandlers(): void {
         }
       }
 
-      const defaultName = `${sanitizeSegment(suggestedName.replace(/\.dcproj$/i, ''), 'DiceChaosSet')}.dcproj`;
+      const safeBase = typeof suggestedName === 'string' ? suggestedName : 'DiceChaosSet';
+      const defaultName = `${sanitizeSegment(safeBase.replace(/\.dcproj$/i, ''), 'DiceChaosSet')}.dcproj`;
       const saveOpts: Electron.SaveDialogOptions = {
         title: 'Save Dice Chaos Project',
         defaultPath: defaultName,
@@ -435,9 +551,19 @@ function registerIpcHandlers(): void {
 
   ipcMain.on('project:confirmQuitClean', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return;
+    if (!win || win.isDestroyed()) return;
     forceCloseIds.add(event.sender.id);
     win.close();
+    if (isQuittingApp && process.platform === 'darwin') {
+      app.quit();
+    }
+  });
+
+  ipcMain.handle('project:consumePendingOpenFile', async () => {
+    if (!pendingExternalProjectPath) return null;
+    const target = pendingExternalProjectPath;
+    pendingExternalProjectPath = null;
+    return readExternalProjectPayload(target);
   });
 
   ipcMain.handle(
@@ -447,6 +573,9 @@ function registerIpcHandlers(): void {
       folderName: string,
       files: Array<{ relativePath: string; bytes: unknown }>,
     ) => {
+      if (!Array.isArray(files)) {
+        throw new Error('Expected files array for bundle export.');
+      }
       const win = BrowserWindow.fromWebContents(event.sender);
       const pickOpts: Electron.OpenDialogOptions = {
         title: 'Select Export Output Folder',
@@ -467,6 +596,7 @@ function registerIpcHandlers(): void {
 
       let count = 0;
       for (const file of files) {
+        if (!file || typeof file.relativePath !== 'string') continue;
         const normalized = normalize(file.relativePath).replace(/^([/\\])+/, '');
         const segments = normalized
           .split(/[/\\]+/)
@@ -475,7 +605,7 @@ function registerIpcHandlers(): void {
         if (segments.length === 0) continue;
 
         const dest = resolve(outputDir, ...segments);
-        if (dest !== outputDir && !dest.startsWith(`${outputDir}${sep}`)) {
+        if (!dest.startsWith(`${outputDir}${sep}`)) {
           throw new Error(`Blocked path traversal outside export folder: ${file.relativePath}`);
         }
         await writeFileAtomic(dest, toBuffer(file.bytes));
@@ -488,7 +618,11 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('export:saveBytesFile', async (event, suggestedName: string, rawBytes: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    const ext = extname(suggestedName).replace(/^\./, '').toLowerCase() || 'bin';
+    const rawName = typeof suggestedName === 'string' && suggestedName.trim() ? suggestedName : 'export.bin';
+    const rawExt = extname(rawName);
+    const ext = rawExt.replace(/^\./, '').toLowerCase() || 'bin';
+    const safeStem = sanitizeSegment(basename(rawName, rawExt), 'export');
+    const safeDefaultName = `${safeStem}.${ext}`;
     const filterName =
       ext === '3mf'
         ? '3MF Mesh Package'
@@ -502,7 +636,7 @@ function registerIpcHandlers(): void {
 
     const saveOpts: Electron.SaveDialogOptions = {
       title: 'Save Export File',
-      defaultPath: suggestedName,
+      defaultPath: safeDefaultName,
       filters: [{ name: filterName, extensions: [ext] }],
     };
     const res = win
@@ -569,16 +703,39 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  pendingExternalProjectPath = extractDcprojPath(process.argv);
+
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    if (/\.dcproj$/i.test(filePath)) {
+      if (app.isReady()) {
+        void dispatchExternalProjectToWindow(filePath);
+      } else {
+        pendingExternalProjectPath = resolve(filePath);
+      }
+    }
+  });
+
+  app.on('second-instance', (_event, commandLine) => {
     const existing = BrowserWindow.getAllWindows()[0];
     if (existing) {
       if (existing.isMinimized()) existing.restore();
       existing.focus();
     }
+    const dcprojPath = extractDcprojPath(commandLine);
+    if (dcprojPath) {
+      void dispatchExternalProjectToWindow(dcprojPath);
+    }
   });
 
   app.whenReady().then(() => {
     electronApp.setAppUserModelId('com.dicechaos.masters');
+
+    // Deny unnecessary browser permissions (camera, microphone, geolocation, notifications)
+    session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => {
+      callback(false);
+    });
+    session.defaultSession.setPermissionCheckHandler(() => false);
 
     app.on('browser-window-created', (_, window) => {
       optimizer.watchWindowShortcuts(window);
@@ -597,6 +754,11 @@ if (!gotSingleInstanceLock) {
         createWindow();
       }
     });
+  });
+
+  app.on('before-quit', () => {
+    isQuittingApp = true;
+    updaterController?.dispose();
   });
 
   app.on('window-all-closed', () => {

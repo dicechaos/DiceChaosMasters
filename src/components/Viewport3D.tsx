@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ComponentRef } from 'react';
+import { memo, useEffect, useMemo, useRef, type ComponentRef } from 'react';
 import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Grid, OrbitControls } from '@react-three/drei';
 import { AlertTriangle, CheckCircle2, Eye, Focus, Loader2, Maximize2 } from 'lucide-react';
@@ -78,7 +78,11 @@ const RESIN_BY_ID: Record<ResinPreviewPreset, ResinMaterialSpec> = {
 function useThreeGeometry(mesh: MeshBufferData | null): THREE.BufferGeometry | null {
   const geo = useMemo(() => {
     if (!mesh) return null;
-    const { positions, normals } = computeCreaseNormalsBuffer(mesh);
+    // Prefer worker-precomputed crease-split display buffers to keep UI thread completely jank-free
+    const { positions, normals } =
+      mesh.displayPositions && mesh.displayNormals
+        ? { positions: mesh.displayPositions, normals: mesh.displayNormals }
+        : computeCreaseNormalsBuffer(mesh);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
@@ -195,6 +199,36 @@ function CameraController({
   return null;
 }
 
+let viewportPointerHoverCount = 0;
+
+function acquireViewportPointerCursor(): void {
+  viewportPointerHoverCount++;
+  if (typeof document !== 'undefined') {
+    document.body.style.cursor = 'pointer';
+  }
+}
+
+function releaseViewportPointerCursor(): void {
+  viewportPointerHoverCount = Math.max(0, viewportPointerHoverCount - 1);
+  if (
+    viewportPointerHoverCount === 0 &&
+    typeof document !== 'undefined' &&
+    document.body.style.cursor === 'pointer'
+  ) {
+    document.body.style.cursor = '';
+  }
+}
+
+function pickFaceFromEvent(
+  e: ThreeEvent<MouseEvent | PointerEvent>,
+  faces: FacePreviewInfo[],
+): FacePreviewInfo | null {
+  if (!e.face) return null;
+  const localPoint = e.object.worldToLocal(e.point.clone());
+  const localNormal = e.face.normal.clone().normalize();
+  return findNearestFace(localPoint, localNormal, faces);
+}
+
 interface DieSceneObjectProps {
   result: GeneratedDieResult;
   mode: 'single' | 'xray' | 'supports';
@@ -214,20 +248,12 @@ function DieSceneObject({
   const blankGeo = useThreeGeometry(mode === 'xray' ? result.blankMesh : null);
   const supportGeo = useThreeGeometry(mode === 'supports' ? result.supportMesh : null);
 
-  const pickFaceFromEvent = (
-    e: ThreeEvent<MouseEvent | PointerEvent>,
-  ): FacePreviewInfo | null => {
-    if (!e.face) return null;
-    const invMatrix = new THREE.Matrix4().makeRotationX(Math.PI / 2);
-    const localPoint = e.point.clone().applyMatrix4(invMatrix);
-    const localNormal = e.face.normal.clone().normalize();
-    return findNearestFace(localPoint, localNormal, result.faces);
-  };
+  const hoveredRef = useRef(false);
 
   const handleFaceClick = (e: ThreeEvent<MouseEvent>) => {
     if (!onPickFace) return;
     e.stopPropagation();
-    const matched = pickFaceFromEvent(e);
+    const matched = pickFaceFromEvent(e, result.faces);
     if (matched) onPickFace(matched.id);
   };
 
@@ -235,7 +261,7 @@ function DieSceneObject({
     e.stopPropagation();
     e.nativeEvent.preventDefault();
     if (!onContextMenuFace) return;
-    const matched = pickFaceFromEvent(e);
+    const matched = pickFaceFromEvent(e, result.faces);
     if (matched) {
       onContextMenuFace(matched, e.nativeEvent.clientX, e.nativeEvent.clientY);
     }
@@ -243,8 +269,9 @@ function DieSceneObject({
 
   useEffect(() => {
     return () => {
-      if (typeof document !== 'undefined' && document.body.style.cursor === 'pointer') {
-        document.body.style.cursor = '';
+      if (hoveredRef.current) {
+        hoveredRef.current = false;
+        releaseViewportPointerCursor();
       }
     };
   }, []);
@@ -252,8 +279,12 @@ function DieSceneObject({
   if (!masterGeo) return null;
 
   const setPointerCursor = (active: boolean) => {
-    if (typeof document !== 'undefined') {
-      document.body.style.cursor = active ? 'pointer' : '';
+    if (active && !hoveredRef.current) {
+      hoveredRef.current = true;
+      acquireViewportPointerCursor();
+    } else if (!active && hoveredRef.current) {
+      hoveredRef.current = false;
+      releaseViewportPointerCursor();
     }
   };
 
@@ -374,15 +405,18 @@ function TrayScene({
         return (
           <TrayDieMesh
             key={id}
+            dieId={id}
             result={res}
-            position={[x, yLift, z]}
+            posX={x}
+            posY={yLift}
+            posZ={z}
             isPrimary={isPrimary}
             isSelected={isSelected}
             hasGroupSelection={hasGroupSelection}
             resin={resin}
             resolvedTheme={resolvedTheme}
-            onClick={(opts) => onSelectDie(id, opts)}
-            onContextMenu={(cx, cy) => onContextMenuDie(id, cx, cy)}
+            onSelectDie={onSelectDie}
+            onContextMenuDie={onContextMenuDie}
           />
         );
       })}
@@ -390,32 +424,41 @@ function TrayScene({
   );
 }
 
-function TrayDieMesh({
+const TrayDieMesh = memo(function TrayDieMesh({
+  dieId,
   result,
-  position,
+  posX,
+  posY,
+  posZ,
   isPrimary,
   isSelected,
   hasGroupSelection,
   resin,
   resolvedTheme,
-  onClick,
-  onContextMenu,
+  onSelectDie,
+  onContextMenuDie,
 }: {
+  dieId: string;
   result: GeneratedDieResult;
-  position: [number, number, number];
+  posX: number;
+  posY: number;
+  posZ: number;
   isPrimary: boolean;
   isSelected: boolean;
   hasGroupSelection: boolean;
   resin: ResinMaterialSpec;
   resolvedTheme: 'dark' | 'light';
-  onClick: (opts: { toggle: boolean; range: boolean }) => void;
-  onContextMenu: (clientX: number, clientY: number) => void;
+  onSelectDie: (dieId: string, opts: { toggle: boolean; range: boolean }) => void;
+  onContextMenuDie: (dieId: string, clientX: number, clientY: number) => void;
 }) {
   const geo = useThreeGeometry(result.masterMesh);
+  const trayHoveredRef = useRef(false);
+
   useEffect(() => {
     return () => {
-      if (typeof document !== 'undefined' && document.body.style.cursor === 'pointer') {
-        document.body.style.cursor = '';
+      if (trayHoveredRef.current) {
+        trayHoveredRef.current = false;
+        releaseViewportPointerCursor();
       }
     };
   }, []);
@@ -430,21 +473,27 @@ function TrayDieMesh({
   const ringLocalZ = (result.masterMesh.boundsMin[2] ?? -8) + 0.08;
 
   return (
-    <group position={position} rotation={[-Math.PI / 2, 0, 0]}>
+    <group position={[posX, posY, posZ]} rotation={[-Math.PI / 2, 0, 0]}>
       <mesh
         geometry={geo}
         castShadow
         receiveShadow
         onPointerOver={(e) => {
           e.stopPropagation();
-          if (typeof document !== 'undefined') document.body.style.cursor = 'pointer';
+          if (!trayHoveredRef.current) {
+            trayHoveredRef.current = true;
+            acquireViewportPointerCursor();
+          }
         }}
         onPointerOut={() => {
-          if (typeof document !== 'undefined') document.body.style.cursor = '';
+          if (trayHoveredRef.current) {
+            trayHoveredRef.current = false;
+            releaseViewportPointerCursor();
+          }
         }}
         onClick={(e) => {
           e.stopPropagation();
-          onClick({
+          onSelectDie(dieId, {
             toggle: Boolean(e.ctrlKey || e.metaKey),
             range: Boolean(e.shiftKey),
           });
@@ -452,7 +501,7 @@ function TrayDieMesh({
         onContextMenu={(e) => {
           e.stopPropagation();
           e.nativeEvent.preventDefault();
-          onContextMenu(e.nativeEvent.clientX, e.nativeEvent.clientY);
+          onContextMenuDie(dieId, e.nativeEvent.clientX, e.nativeEvent.clientY);
         }}
       >
         <meshStandardMaterial
@@ -492,7 +541,7 @@ function TrayDieMesh({
       )}
     </group>
   );
-}
+});
 
 export function Viewport3D() {
   const project = useDiceStore((s) => s.project);
@@ -592,6 +641,39 @@ export function Viewport3D() {
       : project.viewportMode === 'tray'
         ? 0
         : (activeResult?.masterMesh.boundsMin[2] ?? -10) - 0.5;
+
+  // Re-bake ContactShadows only after geometry settles (avoiding WebGL target thrash during slider drags)
+  const stableShadowKeyRef = useRef('init');
+  const contactShadowKey = useMemo(() => {
+    if (isGenerating) {
+      return stableShadowKeyRef.current;
+    }
+    let nextKey: string;
+    if (project.viewportMode === 'tray') {
+      const sig = dieOrder
+        .filter((id) => Boolean(trayResults[id]))
+        .map((id) => `${id}:${trayResults[id]!.masterMesh.triangleCount}`)
+        .join('|');
+      nextKey = `tray:${resolvedTheme}:${sig}`;
+    } else {
+      nextKey = `${project.viewportMode}:${resolvedTheme}:${activeResult?.dieId ?? 'none'}:${activeResult?.masterMesh.triangleCount ?? 0}:${activeResult?.supportMesh?.triangleCount ?? 0}:${floorY.toFixed(2)}`;
+    }
+    stableShadowKeyRef.current = nextKey;
+    return nextKey;
+  }, [project.viewportMode, resolvedTheme, isGenerating, dieOrder, trayResults, activeResult, floorY]);
+
+  const handleTraySelectDie = useMemo(
+    () => (id: string, opts: { toggle: boolean; range: boolean }) => selectDie(id, opts),
+    [selectDie],
+  );
+  const handleTrayContextMenuDie = useMemo(
+    () => (id: string, cx: number, cy: number) => {
+      if (isStationaryRightClick(cx, cy)) {
+        openDieContextMenu(id, cx, cy, false);
+      }
+    },
+    [openDieContextMenu],
+  );
 
   const canvasBg = resolvedTheme === 'light' ? '#e6edf8' : '#090d1a';
   const gridCellColor = resolvedTheme === 'light' ? '#cbd5e1' : '#1e293b';
@@ -847,12 +929,8 @@ export function Viewport3D() {
               selectedDice={selectedDice}
               resin={resin}
               resolvedTheme={resolvedTheme}
-              onSelectDie={(id, opts) => selectDie(id, opts)}
-              onContextMenuDie={(id, cx, cy) => {
-                if (isStationaryRightClick(cx, cy)) {
-                  openDieContextMenu(id, cx, cy, false);
-                }
-              }}
+              onSelectDie={handleTraySelectDie}
+              onContextMenuDie={handleTrayContextMenuDie}
             />
           ) : activeResult ? (
             <DieSceneObject
@@ -880,11 +958,14 @@ export function Viewport3D() {
             fadeDistance={220}
           />
           <ContactShadows
+            key={contactShadowKey}
             position={[0, floorY + 0.02, 0]}
             opacity={resolvedTheme === 'light' ? 0.32 : 0.45}
             scale={160}
             blur={1.8}
             far={40}
+            frames={1}
+            resolution={256}
           />
 
           <OrbitControls

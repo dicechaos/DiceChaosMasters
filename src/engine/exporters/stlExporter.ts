@@ -11,7 +11,11 @@ export function encodeBinaryStl(mesh: MeshBufferData, headerTitle = 'Dice Chaos 
   const view = new DataView(buffer);
   const bytes = new Uint8Array(buffer);
 
-  const label = `${headerTitle} | units=mm | dicechaos.com`;
+  // Binary STL headers must never begin with "solid " or some slicers misparse as ASCII STL
+  const safeTitle = /^solid\b/i.test(headerTitle.trim())
+    ? `DCM ${headerTitle.trim()}`
+    : headerTitle;
+  const label = `${safeTitle} | units=mm | dicechaos.com`;
   for (let i = 0; i < Math.min(79, label.length); i++) {
     bytes[i] = label.charCodeAt(i);
   }

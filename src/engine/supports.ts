@@ -82,7 +82,9 @@ export function generatePointDownSupports(
   }
 
   const liftZ = config.raftThicknessMm + config.liftHeightMm - minZ;
-  const orientedDie = dieManifold.transform(mat4).translate([0, 0, liftZ]);
+  const transformedDie = dieManifold.transform(mat4);
+  const orientedDie = transformedDie.translate([0, 0, liftZ]);
+  transformedDie.delete();
 
   const edges = extractPolyhedronEdges(rotatedFaces);
   const lowestZAfterLift = minZ + liftZ;
@@ -177,19 +179,23 @@ export function generatePointDownSupports(
   // Fallback pedestal pillar directly under lowest vertex if footprint is empty (e.g. flat Coin)
   if (raftFootprintPts.length === 0) {
     raftFootprintPts.push([-4, -4], [4, -4], [4, 4], [-4, 4]);
-    const pillar = wasm.Manifold.cylinder(
+    const pillarRaw = wasm.Manifold.cylinder(
       config.liftHeightMm + 0.2,
       1.2,
       0.5,
       24,
       false,
-    ).translate([0, 0, config.raftThicknessMm - 0.1]);
+    );
+    const pillar = pillarRaw.translate([0, 0, config.raftThicknessMm - 0.1]);
+    pillarRaw.delete();
     supportParts.push(pillar);
   }
 
   // Build beveled build-plate raft (minZ strictly === 0.0)
   const hull2D = convexHull2D(raftFootprintPts);
-  const raftSection = new wasm.CrossSection([hull2D], 'EvenOdd').offset(2.6, 'Round', 2.0, 16);
+  const rawRaftSection = new wasm.CrossSection([hull2D], 'EvenOdd');
+  const raftSection = rawRaftSection.offset(2.6, 'Round', 2.0, 16);
+  rawRaftSection.delete();
   const innerRaftSection = raftSection.offset(-0.6, 'Round', 2.0, 16);
   const raftTopRaw = wasm.Manifold.extrude(
     raftSection,

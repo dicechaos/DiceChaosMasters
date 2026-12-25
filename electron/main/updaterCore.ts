@@ -80,7 +80,7 @@ export function compareSemver(aRaw: string, bRaw: string): number {
     if (aNum && bNum) return ai > bi ? 1 : -1;
     if (aNum) return -1; // Numeric identifiers have lower precedence than non-numeric
     if (bNum) return 1;
-    return String(ai).localeCompare(String(bi)) > 0 ? 1 : -1;
+    return String(ai) > String(bi) ? 1 : -1;
   }
 
   return 0;
@@ -90,11 +90,15 @@ function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
       const code = parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
     })
     .replace(/&#(\d+);/g, (_m, dec: string) => {
       const code = parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
     })
     .replace(/&nbsp;/gi, ' ')
     .replace(/&quot;/gi, '"')
@@ -116,7 +120,13 @@ export function parseGitHubReleasesAtom(atomXml: string): AtomReleaseEntry[] {
     if (!linkMatch) continue;
 
     const href = decodeHtmlEntities(linkMatch[1]);
-    const tag = decodeURIComponent(decodeHtmlEntities(linkMatch[2]));
+    const rawTag = decodeHtmlEntities(linkMatch[2]);
+    let tag = rawTag;
+    try {
+      tag = decodeURIComponent(rawTag);
+    } catch {
+      tag = rawTag;
+    }
     const parsed = parseSemver(tag);
     if (!parsed) continue;
 
@@ -129,9 +139,10 @@ export function parseGitHubReleasesAtom(atomXml: string): AtomReleaseEntry[] {
     const updatedAt = updatedMatch ? updatedMatch[1].trim() : undefined;
     // GitHub Atom escapes HTML inside <content type="html">
     const htmlContent = contentMatch ? decodeHtmlEntities(contentMatch[1]).trim() : '';
-    const releaseUrl = href.startsWith('http')
+    const canonicalReleaseUrl = `${GITHUB_RELEASES_BASE_URL}/tag/${encodeURIComponent(tag)}`;
+    const releaseUrl = href.startsWith(`${GITHUB_RELEASES_BASE_URL}/tag/`)
       ? href
-      : `${GITHUB_RELEASES_BASE_URL}/tag/${encodeURIComponent(tag)}`;
+      : canonicalReleaseUrl;
 
     entries.push({
       tag,
@@ -246,7 +257,8 @@ export function extractPlainReleaseHighlights(
 }
 
 export function buildReleaseTagUrl(versionOrTag: string): string {
-  const tag = versionOrTag.startsWith('v') ? versionOrTag : `v${versionOrTag}`;
+  const cleanVer = versionOrTag.replace(/^v/i, '');
+  const tag = `v${cleanVer}`;
   return `${GITHUB_RELEASES_BASE_URL}/tag/${encodeURIComponent(tag)}`;
 }
 
@@ -260,8 +272,8 @@ export function resolveManualDownloadAsset(
   arch: string,
   installMode: UpdaterInstallMode,
 ): { url: string; label: string } {
-  const tag = versionOrTag.startsWith('v') ? versionOrTag : `v${versionOrTag}`;
-  const cleanVer = tag.replace(/^v/i, '');
+  const cleanVer = versionOrTag.replace(/^v/i, '');
+  const tag = `v${cleanVer}`;
   const downloadBase = `${GITHUB_RELEASES_BASE_URL}/download/${encodeURIComponent(tag)}`;
   const releaseUrl = buildReleaseTagUrl(tag);
 

@@ -4,7 +4,7 @@ import type {
   DieSettings,
   ExportFileEntry,
 } from '../../types/dice';
-import { generateExportManifold, resolveDieTypography } from '../generator';
+import { generateExportPair, resolveDieTypography } from '../generator';
 import {
   getDieInstanceLabel,
   getDieInstanceShortTag,
@@ -109,37 +109,27 @@ export interface BatchProgressInfo {
   label: string;
 }
 
-export async function buildBatchExportFiles(
-  project: DiceProjectState,
-  fontOrMap: Font | Record<string, Font>,
-  fontDisplayNameOrMap: string | Record<string, string>,
-  onProgress?: (info: BatchProgressInfo) => void,
-  targetDice?: string[],
-): Promise<{ files: ExportFileEntry[]; specMarkdown: string; breachedDice: string[] }> {
-  const isFontInstance = typeof (fontOrMap as Font).getPath === 'function';
-  const fontMap = isFontInstance ? null : (fontOrMap as Record<string, Font>);
-  const fontNameMap = typeof fontDisplayNameOrMap === 'string' ? null : fontDisplayNameOrMap;
-  const fallbackFont = isFontInstance
-    ? (fontOrMap as Font)
-    : fontMap![project.typography.activeFontId] ?? Object.values(fontMap!)[0];
-  const fallbackFontName =
-    typeof fontDisplayNameOrMap === 'string'
-      ? fontDisplayNameOrMap
-      : fontNameMap![project.typography.activeFontId] ??
-        Object.values(fontNameMap!)[0] ??
-        project.typography.activeFontId;
+export interface SingleDieExportPlan {
+  dieId: string;
+  diePrefix: string;
+  shortTag: string;
+  dieLabel: string;
+  fontId: string;
+}
 
+export function buildExportDiePlans(
+  project: DiceProjectState,
+  targetDice?: string[],
+): SingleDieExportPlan[] {
   const targetSet = targetDice ? new Set<string>(targetDice) : null;
   const exportDice = getProjectDieOrder(project).filter((id) =>
     targetSet ? targetSet.has(id) : Boolean(project.dice[id]?.enabled),
   );
-  const modesPerDie = project.blanks.includeBlanksOnExport ? 2 : 1;
-  const totalSteps = exportDice.length * modesPerDie + 1;
-  let currentStep = 0;
 
   const slug = sanitizeSlug(project.setName);
   const candidateCounts = new Map<string, number>();
   const candidateForId = new Map<string, string>();
+
   for (const dieId of exportDice) {
     const settings = project.dice[dieId];
     const kind = settings.kind;
@@ -167,26 +157,13 @@ export async function buildBatchExportFiles(
     candidateForId.set(dieId, candidate);
     candidateCounts.set(candidate, (candidateCounts.get(candidate) ?? 0) + 1);
   }
-  const seenCandidateIndex = new Map<string, number>();
 
-  const files: ExportFileEntry[] = [];
-  const specRows: DieSpecRow[] = [];
-  const breachedDice: string[] = [];
+  const seenCandidateIndex = new Map<string, number>();
+  const plans: SingleDieExportPlan[] = [];
 
   for (const dieId of exportDice) {
     const settings = project.dice[dieId];
-    const kind = settings.kind;
-    const shortTag = getDieInstanceShortTag(settings, project);
-    const dieLabel = getDieInstanceLabel(settings, project);
     const effectiveTypography = resolveDieTypography(project.typography, settings);
-    const dieFont = isFontInstance
-      ? (fontOrMap as Font)
-      : fontMap![effectiveTypography.activeFontId] ?? fallbackFont;
-    const dieFontName =
-      typeof fontDisplayNameOrMap === 'string'
-        ? fontDisplayNameOrMap
-        : fontNameMap![effectiveTypography.activeFontId] ?? fallbackFontName;
-
     const baseCandidate = candidateForId.get(dieId)!;
     const freq = candidateCounts.get(baseCandidate) ?? 1;
     let diePrefix = baseCandidate;
@@ -195,73 +172,136 @@ export async function buildBatchExportFiles(
       seenCandidateIndex.set(baseCandidate, nextIdx);
       diePrefix = `${baseCandidate}_${nextIdx}`;
     }
+    plans.push({
+      dieId,
+      diePrefix,
+      shortTag: getDieInstanceShortTag(settings, project),
+      dieLabel: getDieInstanceLabel(settings, project),
+      fontId: effectiveTypography.activeFontId,
+    });
+  }
+
+  return plans;
+}
+
+export async function exportSingleDieFiles(
+  project: DiceProjectState,
+  plan: SingleDieExportPlan,
+  dieFont: Font,
+  dieFontName: string,
+): Promise<{
+  files: ExportFileEntry[];
+  specRow: DieSpecRow;
+  hasBreach: boolean;
+}> {
+  const settings = project.dice[plan.dieId];
+  const effectiveTypography = resolveDieTypography(project.typography, settings);
+  const includeBlank = project.blanks.includeBlanksOnExport;
+  const pair = await generateExportPair(plan.dieId, project, dieFont, includeBlank);
+  const files: ExportFileEntry[] = [];
+
+  if (project.exportConfig.exportStl) {
+    files.push({
+      relativePath: `Masters/${plan.diePrefix}_Master.stl`,
+      bytes: encodeBinaryStl(pair.masterMesh, `${plan.diePrefix} Master`),
+    });
+  }
+  if (project.exportConfig.export3mf) {
+    files.push({
+      relativePath: `Masters/${plan.diePrefix}_Master.3mf`,
+      bytes: await encodeThreeMf(pair.masterMesh, `${plan.diePrefix}_Master`),
+    });
+  }
+
+  if (includeBlank && pair.blankMesh) {
+    if (project.exportConfig.exportStl) {
+      files.push({
+        relativePath: `Blanks/${plan.diePrefix}_Blank.stl`,
+        bytes: encodeBinaryStl(pair.blankMesh, `${plan.diePrefix} Matched Blank`),
+      });
+    }
+    if (project.exportConfig.export3mf) {
+      files.push({
+        relativePath: `Blanks/${plan.diePrefix}_Blank.3mf`,
+        bytes: await encodeThreeMf(pair.blankMesh, `${plan.diePrefix}_Blank`),
+      });
+    }
+  }
+
+  const baseVariantLabel = formatDieVariantLabel(settings);
+  const variantLabel =
+    settings.useHighFaceEmblemOverride === true
+      ? `${baseVariantLabel} · Emblem`
+      : settings.useHighFaceEmblemOverride === false
+        ? `${baseVariantLabel} · Numbers Only`
+        : baseVariantLabel;
+
+  return {
+    files,
+    hasBreach: includeBlank ? pair.breach.hasBreach : false,
+    specRow: {
+      kind: settings.kind,
+      dieLabel: plan.dieLabel,
+      variantLabel,
+      calipers: pair.calipers,
+      hasBreach: includeBlank ? pair.breach.hasBreach : false,
+      fontName: dieFontName,
+      engravingDepthMm: effectiveTypography.engravingDepthMm,
+    },
+  };
+}
+
+export async function buildBatchExportFiles(
+  project: DiceProjectState,
+  fontOrMap: Font | Record<string, Font>,
+  fontDisplayNameOrMap: string | Record<string, string>,
+  onProgress?: (info: BatchProgressInfo) => void,
+  targetDice?: string[],
+): Promise<{ files: ExportFileEntry[]; specMarkdown: string; breachedDice: string[] }> {
+  const isFontInstance = typeof (fontOrMap as Font).getPath === 'function';
+  const fontMap = isFontInstance ? null : (fontOrMap as Record<string, Font>);
+  const fontNameMap = typeof fontDisplayNameOrMap === 'string' ? null : fontDisplayNameOrMap;
+  const fallbackFont = isFontInstance
+    ? (fontOrMap as Font)
+    : fontMap![project.typography.activeFontId] ?? Object.values(fontMap!)[0];
+  const fallbackFontName =
+    typeof fontDisplayNameOrMap === 'string'
+      ? fontDisplayNameOrMap
+      : fontNameMap![project.typography.activeFontId] ??
+        Object.values(fontNameMap!)[0] ??
+        project.typography.activeFontId;
+
+  const plans = buildExportDiePlans(project, targetDice);
+  const totalSteps = plans.length + 1;
+  let currentStep = 0;
+
+  const files: ExportFileEntry[] = [];
+  const specRows: DieSpecRow[] = [];
+  const breachedDice: string[] = [];
+
+  for (const plan of plans) {
+    const settings = project.dice[plan.dieId];
+    const dieFont = isFontInstance
+      ? (fontOrMap as Font)
+      : fontMap![plan.fontId] ?? fallbackFont;
+    const dieFontName =
+      typeof fontDisplayNameOrMap === 'string'
+        ? fontDisplayNameOrMap
+        : fontNameMap![plan.fontId] ?? fallbackFontName;
 
     currentStep++;
     onProgress?.({
       currentStep,
       totalSteps,
-      label: `Building ${shortTag} Master (${settings.sizeMm.toFixed(1)} mm)...`,
+      label: project.blanks.includeBlanksOnExport
+        ? `Building ${plan.shortTag} Master & Blank (${settings.sizeMm.toFixed(1)} mm)…`
+        : `Building ${plan.shortTag} Master (${settings.sizeMm.toFixed(1)} mm)…`,
     });
 
-    const masterRes = await generateExportManifold(dieId, project, dieFont, 'master');
-
-    if (project.exportConfig.exportStl) {
-      files.push({
-        relativePath: `Masters/${diePrefix}_Master.stl`,
-        bytes: encodeBinaryStl(masterRes.mesh, `${diePrefix} Master`),
-      });
-    }
-    if (project.exportConfig.export3mf) {
-      files.push({
-        relativePath: `Masters/${diePrefix}_Master.3mf`,
-        bytes: await encodeThreeMf(masterRes.mesh, `${diePrefix}_Master`),
-      });
-    }
-
-    let hasBreach = false;
-    if (project.blanks.includeBlanksOnExport) {
-      currentStep++;
-      onProgress?.({
-        currentStep,
-        totalSteps,
-        label: `Building ${shortTag} Matched Blank...`,
-      });
-
-      const blankRes = await generateExportManifold(dieId, project, dieFont, 'blank');
-      hasBreach = blankRes.breach.hasBreach;
-      if (hasBreach) breachedDice.push(shortTag);
-
-      if (project.exportConfig.exportStl) {
-        files.push({
-          relativePath: `Blanks/${diePrefix}_Blank.stl`,
-          bytes: encodeBinaryStl(blankRes.mesh, `${diePrefix} Matched Blank`),
-        });
-      }
-      if (project.exportConfig.export3mf) {
-        files.push({
-          relativePath: `Blanks/${diePrefix}_Blank.3mf`,
-          bytes: await encodeThreeMf(blankRes.mesh, `${diePrefix}_Blank`),
-        });
-      }
-    }
-
-    const baseVariantLabel = formatDieVariantLabel(settings);
-    const variantLabel =
-      settings.useHighFaceEmblemOverride === true
-        ? `${baseVariantLabel} · Emblem`
-        : settings.useHighFaceEmblemOverride === false
-          ? `${baseVariantLabel} · Numbers Only`
-          : baseVariantLabel;
-
-    specRows.push({
-      kind,
-      dieLabel,
-      variantLabel,
-      calipers: masterRes.calipers,
-      hasBreach,
-      fontName: dieFontName,
-      engravingDepthMm: effectiveTypography.engravingDepthMm,
-    });
+    const single = await exportSingleDieFiles(project, plan, dieFont, dieFontName);
+    files.push(...single.files);
+    specRows.push(single.specRow);
+    if (single.hasBreach) breachedDice.push(plan.shortTag);
   }
 
   currentStep++;

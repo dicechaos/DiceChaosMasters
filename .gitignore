@@ -12,6 +12,11 @@ coverage/
 *.deb
 *.snap
 *.blockmap
+latest*.yml
+SHA256SUMS*.txt
+
+# Editor
+.vscode/
 
 # Environment & Local Secrets
 .env

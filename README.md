@@ -24,20 +24,46 @@
 
 > **Part of the Dice Chaos Tabletop Suite:** Built side-by-side with **[Dice Chaos Maps](https://github.com/dicechaos/DiceChaosMaps)** (offline TTRPG battlemap & world atlas cartography studio with real-time 2D lighting and true 1-inch TV / `.dd2vtt` export), **[Dice Chaos Connections](https://github.com/dicechaos/DiceChaosConnections)** (offline campaign mind-map, conspiracy board & 2nd-screen lore display), and **[Dice Chaos Display](https://github.com/dicechaos/DiceChaosDisplay)** (4K/8K tabletop TV battlemap display with true 1-inch physical miniature calibration). Craft your custom dice masters at **[dicechaos.com](https://dicechaos.com)** with *Masters*, organize your world in *Connections*, draw multi-story maps & atlases in *Maps*, and roll real physical resin sets under your miniatures in *Display*. Found a bug or have a feature request? [Open an issue on GitHub](https://github.com/dicechaos/DiceChaosMasters/issues).
 
+<p align="center">
+  <img src="./website-screenshots/01-hero-d20-master-dark.png" alt="Dice Chaos Masters — Parametric D20 Master Studio in Midnight Dark Theme" width="100%" />
+</p>
+
+---
+
+## Screenshots
+
+| Full 10-Die Set Tray & Quick Templates | Matched Insert Blanks (X-Ray Mode) |
+| :---: | :---: |
+| ![Full 10-Die Set Tray & Quick Game Set Templates](./website-screenshots/02-full-10-die-set-tray.png)<br/>*Preview complete polyhedral sets in 3D, including D2 coins, Logo + Numbers twin pairs, and 1-click Game Set Templates.* | ![Matched Insert Blanks X-Ray Mode](./website-screenshots/03-matched-insert-blanks-xray.png)<br/>*Automatically calculated insert blanks with live X-Ray shell inspection and numerical breach checking.* |
+
+| Automated Point-Down MSLA Supports | Exotic Shapes, Custom Fonts & 14° Draft Walls |
+| :---: | :---: |
+| ![Automated Point-Down MSLA Supports](./website-screenshots/04-msla-point-down-supports.png)<br/>*Point-down edge bumpers, fin struts, and Z = 0 rafts tuned for crisp MSLA resin printing.* | ![Catalan Rhombic D12 in Cure Clear Resin with Custom Typography](./website-screenshots/05-rhombic-d12-custom-fonts-svg.png)<br/>*Catalan Rhombic D12s, odd-sided dice, and coins with `.ttf`/`.otf` typography, anti-tear draft walls, and `.svg` emblems.* |
+
+| Multi-Die Selection & Group Editing | Mold-Ready Batch `.STL` / `.3MF` Export |
+| :---: | :---: |
+| ![Multi-Die Selection & Group Caliper Editing](./website-screenshots/06-multi-die-group-editing.png)<br/>*Multi-select dice in the 3D tray to scale calipers, switch shape styles, and override fonts or clearances in bulk.* | ![Mold-Ready Batch Export Modal](./website-screenshots/07-batch-stl-3mf-export-modal.png)<br/>*Export watertight binary `.stl`, `.3mf`, matched insert blanks, and `Caliper_Specs.md` in one click.* |
+
+<p align="center">
+  <img src="./website-screenshots/08-daylight-light-theme-d4-crystal.png" alt="Dice Chaos Masters — Daylight Light Theme with Arcane Sapphire D4 Crystal Shard and 6 D4 Variants" width="100%" />
+  <br />
+  <em>Midnight Dark &amp; Daylight Light themes, 4 resin preview shaders, and 6 parametric D4 silhouettes.</em>
+</p>
+
 ---
 
 ## Download & Install
 
-Grab the latest **Public Beta (`v1.0.0-beta.5`)** installers or portable packages from **[GitHub Releases](https://github.com/dicechaos/DiceChaosMasters/releases)**:
+Grab the latest **Public Beta (`v1.0.0-beta.6`)** installers or portable packages from **[GitHub Releases](https://github.com/dicechaos/DiceChaosMasters/releases)**:
 
 - **Windows (x64):**
-  - `dice-chaos-masters-1.0.0-beta.5-setup.exe` *(NSIS installer with Start Menu, Desktop shortcuts & built-in GitHub auto-updates)*
-  - `dice-chaos-masters-1.0.0-beta.5-win-x64-portable.zip` *(Extract anywhere and run `DiceChaosMasters.exe`)*
+  - `dice-chaos-masters-1.0.0-beta.6-setup.exe` *(NSIS installer with Start Menu, Desktop shortcuts & built-in GitHub auto-updates)*
+  - `dice-chaos-masters-1.0.0-beta.6-win-x64-portable.zip` *(Extract anywhere and run `DiceChaosMasters.exe`)*
 - **macOS (Apple Silicon & Intel):**
-  - `dice-chaos-masters-1.0.0-beta.5-arm64.dmg` / `dice-chaos-masters-1.0.0-beta.5-x64.dmg` *(Disk image installers)*
-  - `dice-chaos-masters-1.0.0-beta.5-mac-arm64.zip` / `dice-chaos-masters-1.0.0-beta.5-mac-x64.zip` *(Portable macOS bundles)*
+  - `dice-chaos-masters-1.0.0-beta.6-arm64.dmg` / `dice-chaos-masters-1.0.0-beta.6-x64.dmg` *(Disk image installers)*
+  - `dice-chaos-masters-1.0.0-beta.6-mac-arm64.zip` / `dice-chaos-masters-1.0.0-beta.6-mac-x64.zip` *(Portable macOS bundles)*
 - **Linux (x64):**
-  - `dice-chaos-masters-1.0.0-beta.5.AppImage` *(Portable AppImage with built-in GitHub auto-updates)* or `dice-chaos-masters_1.0.0-beta.5_amd64.deb`
+  - `dice-chaos-masters-1.0.0-beta.6.AppImage` *(Portable AppImage with built-in GitHub auto-updates)* or `dice-chaos-masters_1.0.0-beta.6_amd64.deb`
 
 > **Windows SmartScreen / macOS Gatekeeper Note:** Because Public Beta builds are not yet signed with a commercial EV certificate:
 > - **Windows:** If *"Windows protected your PC"* appears on first launch, click **More info** -> **Run anyway**.
@@ -58,7 +84,7 @@ Grab the latest **Public Beta (`v1.0.0-beta.5`)** installers or portable package
 - **Hard-Edge Precision at `0.00 mm`:** Crisp crease-split facet viewport normals showcase sharp `0.00 mm` edges and fine chamfered bevels alike without smoothing artifacts while keeping exported geometry cleanly welded.
 
 ### Typography, Installed OS Fonts & Custom Face SVGs
-- **5 Bundled Display Fonts + OS Font Discovery:** Ships offline with 5 Open Font License display/fantasy/sci-fi fonts and automatically discovers installed OS `.ttf` and `.otf` typefaces in Electron desktop mode—or drag and drop any custom `.ttf` / `.otf` file straight onto the studio window.
+- **50 Bundled Commercial-Safe Fonts + Live Numeral Previews:** Ships offline with 50 curated **SIL Open Font License 1.1** display, fantasy, gothic, sci-fi, art-deco, playful, and classic RPG typefaces organized by genre with live `1 2 3 4 5 6 7 8 9 0 · 20` numeral previews right inside the font picker and active specimen card—so dicemakers can legally engrave, mold, and sell physical resin dice commercially with zero royalties. Also automatically discovers installed OS `.ttf` and `.otf` typefaces in Electron desktop mode, or drag and drop any custom `.ttf` / `.otf` file straight onto the studio window.
 - **Draft-Angle Engraving & Face Overrides:** Adjustable engraving depth and tapered draft walls for cleaner silicone mold demolding, optional `6`/`9` dot or underline orientation markers, and per-face text/custom `.svg` emblem replacement, offset, and rotation.
 
 ### Matched Insert Blanks & Real-Time Breach Verification
@@ -68,7 +94,7 @@ Grab the latest **Public Beta (`v1.0.0-beta.5`)** installers or portable package
 
 ### Point-Down MSLA Resin Supports & Batch Mold-Ready Export
 - **Automated Point-Down Supports:** Generates point-down fin and edge-bumper support structures grounded cleanly at `Z = 0` for sharp-edge MSLA resin printing.
-- **1-Click Production Bundle:** Exports organized `Masters/`, `Blanks/`, and a generated `CALIPER_SPEC.md` manufacturing summary sheet, plus self-contained `.dcproj` studio project files.
+- **1-Click Production Bundle:** Exports organized `Masters/`, `Blanks/`, and a generated `Caliper_Specs.md` manufacturing summary sheet, plus self-contained `.dcproj` studio project files.
 
 ### Suite-Aligned Studio Ergonomics
 - **Midnight-Sapphire Dark & Daylight Light Themes:** Matches the Dice Chaos Suite palette via adaptive `light-dark()` tokens with automatic system preference sync.
@@ -137,4 +163,4 @@ npm run build:linux   # Linux (.AppImage & .deb)
 - **Companion Campaign & Conspiracy Studio:** [Dice Chaos Connections](https://github.com/dicechaos/DiceChaosConnections)
 - **Companion 4K/8K TV Battlemap Studio:** [Dice Chaos Display](https://github.com/dicechaos/DiceChaosDisplay)
 - **Bug Reports & Feature Requests:** [GitHub Issues](https://github.com/dicechaos/DiceChaosMasters/issues)
-- **License:** Source code is licensed under **GNU General Public License v3.0 (GPL-3.0)** — Copyright © 2026 dicechaos (Gus). See [LICENSE](./LICENSE). Bundled fonts under `public/fonts/` remain under the **SIL Open Font License 1.1**. Dice masters, insert blanks, and `.stl` / `.3mf` exports you create with Dice Chaos Masters belong **100% to you** for personal or commercial use.
+- **License:** Source code is licensed under **GNU General Public License v3.0 (GPL-3.0)** — Copyright © 2026 dicechaos (Gus). See [LICENSE](./LICENSE). All 50 bundled fonts under `public/fonts/` remain under the **SIL Open Font License 1.1** (see [FONT_LICENSES.md](./public/fonts/FONT_LICENSES.md) and each companion `*-OFL.txt` file). Dice masters, insert blanks, and `.stl` / `.3mf` exports you create with Dice Chaos Masters belong **100% to you** for personal or commercial use.

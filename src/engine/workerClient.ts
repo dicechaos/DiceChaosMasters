@@ -2,137 +2,336 @@ import type {
   DiceProjectState,
   ExportFileEntry,
   GeneratedDieResult,
+  MeshDetailLevel,
 } from '../types/dice';
-import type { BatchProgressInfo } from './exporters/batchExporter';
+import {
+  buildExportDiePlans,
+  type BatchProgressInfo,
+  type SingleDieExportPlan,
+} from './exporters/batchExporter';
+import { generateCaliperSpecSheet, type DieSpecRow } from './exporters/specSheetGenerator';
 
-interface PendingTask {
+export type WorkerJobTag = 'active' | 'tray' | 'export';
+
+interface QueuedTask {
+  requestId: number;
+  tag: WorkerJobTag;
+  priority: number;
+  fontId: string;
+  fontBytes: ArrayBuffer;
+  buildPayload: (includeFontBytes: ArrayBuffer | null) => {
+    message: Record<string, unknown>;
+    transfers: Transferable[];
+  };
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
-  onProgress?: (info: BatchProgressInfo) => void;
+}
+
+interface WorkerSlot {
+  worker: Worker;
+  busy: boolean;
+  activeTask: QueuedTask | null;
+  pendingFontId: string | null;
+  knownFonts: Set<string>;
+}
+
+function getPoolLimit(): number {
+  if (typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number') {
+    return Math.max(2, Math.min(4, navigator.hardwareConcurrency - 1));
+  }
+  return 2;
 }
 
 class DiceWorkerClient {
-  private worker: Worker | null = null;
+  private pool: WorkerSlot[] = [];
+  private queue: QueuedTask[] = [];
   private nextId = 1;
-  private pending = new Map<number, PendingTask>();
 
-  /** Terminate the active worker and reject all in-flight tasks. */
-  cancelAll(reason = 'Export canceled.'): void {
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
+  /** Drop queued (not-yet-dispatched) jobs matching a tag without killing warm WASM workers. */
+  cancelQueuedByTag(tag: WorkerJobTag, reason = 'Superseded by newer request.'): void {
+    if (this.queue.length === 0) return;
+    const kept: QueuedTask[] = [];
+    const cancelledErr = new Error(reason);
+    cancelledErr.name = 'CancelledError';
+    for (const task of this.queue) {
+      if (task.tag === tag) {
+        task.reject(cancelledErr);
+      } else {
+        kept.push(task);
+      }
     }
-    const err = new Error(reason);
-    for (const task of this.pending.values()) {
-      task.reject(err);
-    }
-    this.pending.clear();
+    this.queue = kept;
   }
 
-  private ensureWorker(): Worker {
-    if (!this.worker) {
-      this.worker = new Worker(new URL('./diceWorker.ts', import.meta.url), {
-        type: 'module',
-      });
-      this.worker.onmessage = (event: MessageEvent) => {
-        const data = event.data;
-        const task = this.pending.get(data.requestId);
-        if (!task) return;
-
-        if (data.type === 'exportProgress') {
-          task.onProgress?.(data.progress);
-          return;
-        }
-
-        this.pending.delete(data.requestId);
-        if (data.type === 'error') {
-          task.reject(new Error(data.message));
-        } else if (data.type === 'generateDieResult') {
-          task.resolve(data.result);
-        } else if (data.type === 'exportBatchResult') {
-          task.resolve({
-            files: data.files,
-            specMarkdown: data.specMarkdown,
-            breachedDice: data.breachedDice,
-          });
-        }
-      };
-      this.worker.onerror = (err) => {
-        for (const task of this.pending.values()) {
-          task.reject(new Error(err.message || 'CAD Worker crashed'));
-        }
-        this.pending.clear();
-        this.worker = null;
-      };
+  /** Terminate all workers and reject all active & queued tasks (used for Cancel Export). */
+  cancelAll(reason = 'Export canceled.'): void {
+    const err = new Error(reason);
+    for (const slot of this.pool) {
+      slot.worker.terminate();
+      if (slot.activeTask) {
+        slot.activeTask.reject(err);
+        slot.activeTask = null;
+      }
     }
-    return this.worker;
+    this.pool = [];
+
+    for (const task of this.queue) {
+      task.reject(err);
+    }
+    this.queue = [];
+  }
+
+  private spawnSlot(): WorkerSlot {
+    const worker = new Worker(new URL('./diceWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+    const slot: WorkerSlot = {
+      worker,
+      busy: false,
+      activeTask: null,
+      pendingFontId: null,
+      knownFonts: new Set<string>(),
+    };
+
+    worker.onmessage = (event: MessageEvent) => {
+      const data = event.data;
+      const task = slot.activeTask;
+      if (!task || data.requestId !== task.requestId) return;
+
+      const confirmedFontId = slot.pendingFontId;
+      slot.activeTask = null;
+      slot.pendingFontId = null;
+      slot.busy = false;
+
+      if (data.type === 'error') {
+        task.reject(new Error(data.message));
+      } else if (data.type === 'generateDieResult') {
+        if (confirmedFontId) slot.knownFonts.add(confirmedFontId);
+        task.resolve(data.result);
+      } else if (data.type === 'exportSingleDieResult') {
+        if (confirmedFontId) slot.knownFonts.add(confirmedFontId);
+        task.resolve({
+          files: data.files as ExportFileEntry[],
+          specRow: data.specRow as DieSpecRow,
+          hasBreach: Boolean(data.hasBreach),
+        });
+      }
+
+      this.drainQueue();
+    };
+
+    worker.onerror = (err) => {
+      const task = slot.activeTask;
+      slot.activeTask = null;
+      slot.pendingFontId = null;
+      slot.busy = false;
+      try {
+        slot.worker.terminate();
+      } catch {
+        // Ignore terminate error on crashed worker
+      }
+      this.pool = this.pool.filter((s) => s !== slot);
+      if (task) {
+        task.reject(new Error(err.message || 'CAD Worker crashed'));
+      }
+      this.drainQueue();
+    };
+
+    this.pool.push(slot);
+    return slot;
+  }
+
+  private pickIdleSlot(preferredFontId: string): WorkerSlot | null {
+    // Prefer an idle worker that already holds the parsed OpenType font
+    let fallback: WorkerSlot | null = null;
+    for (const slot of this.pool) {
+      if (slot.busy) continue;
+      if (slot.knownFonts.has(preferredFontId)) return slot;
+      if (!fallback) fallback = slot;
+    }
+    if (fallback) return fallback;
+    if (this.pool.length < getPoolLimit()) {
+      return this.spawnSlot();
+    }
+    return null;
+  }
+
+  private drainQueue(): void {
+    while (this.queue.length > 0) {
+      const next = this.queue[0];
+      const slot = this.pickIdleSlot(next.fontId);
+      if (!slot) return;
+
+      this.queue.shift();
+      slot.busy = true;
+      slot.activeTask = next;
+
+      const needsFont = !slot.knownFonts.has(next.fontId);
+      const fontSlice = needsFont ? next.fontBytes.slice(0) : null;
+      slot.pendingFontId = needsFont ? next.fontId : null;
+
+      const { message, transfers } = next.buildPayload(fontSlice);
+      slot.worker.postMessage(message, transfers);
+    }
+  }
+
+  private enqueueWithId<T>(
+    task: Omit<QueuedTask, 'requestId' | 'resolve' | 'reject' | 'buildPayload'> & {
+      buildPayload: (
+        requestId: number,
+        includeFontBytes: ArrayBuffer | null,
+      ) => { message: Record<string, unknown>; transfers: Transferable[] };
+    },
+  ): Promise<T> {
+    const requestId = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      const entry: QueuedTask = {
+        tag: task.tag,
+        priority: task.priority,
+        fontId: task.fontId,
+        fontBytes: task.fontBytes,
+        requestId,
+        buildPayload: (fontSlice) => task.buildPayload(requestId, fontSlice),
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      };
+      // Higher priority tasks (active die / export) jump ahead of lower priority background tray builds
+      let insertIdx = this.queue.length;
+      for (let i = 0; i < this.queue.length; i++) {
+        if (this.queue[i].priority < entry.priority) {
+          insertIdx = i;
+          break;
+        }
+      }
+      this.queue.splice(insertIdx, 0, entry);
+      this.drainQueue();
+    });
   }
 
   generateDie(
     dieId: string,
     project: DiceProjectState,
+    fontId: string,
     fontBytes: ArrayBuffer,
     includeBlank: boolean,
     includeSupports: boolean,
+    options: { detail?: MeshDetailLevel; tag?: WorkerJobTag } = {},
   ): Promise<GeneratedDieResult> {
-    const worker = this.ensureWorker();
-    const requestId = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(requestId, {
-        resolve: resolve as (v: unknown) => void,
-        reject,
-      });
-      // Clone slice so caller buffer remains reusable in cache
-      const cloned = fontBytes.slice(0);
-      worker.postMessage(
-        {
+    const detail: MeshDetailLevel = options.detail ?? 'full';
+    const tag: WorkerJobTag = options.tag ?? 'active';
+    const priority = tag === 'active' ? 10 : 5;
+
+    return this.enqueueWithId<GeneratedDieResult>({
+      tag,
+      priority,
+      fontId,
+      fontBytes,
+      buildPayload: (requestId, fontSlice) => ({
+        message: {
           type: 'generateDie',
           requestId,
           dieId,
           project,
-          fontBytes: cloned,
+          fontId,
+          fontBytes: fontSlice,
           includeBlank,
           includeSupports,
+          detail,
         },
-        [cloned],
-      );
+        transfers: fontSlice ? [fontSlice] : [],
+      }),
     });
   }
 
-  exportBatch(
+  async exportBatch(
     project: DiceProjectState,
     fontsByIdBytes: Record<string, ArrayBuffer>,
     fontNamesById: Record<string, string>,
     onProgress?: (info: BatchProgressInfo) => void,
     targetDice?: string[],
   ): Promise<{ files: ExportFileEntry[]; specMarkdown: string; breachedDice: string[] }> {
-    const worker = this.ensureWorker();
-    const requestId = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(requestId, {
-        resolve: resolve as (v: unknown) => void,
-        reject,
-        onProgress,
+    const plans = buildExportDiePlans(project, targetDice);
+    const totalSteps = plans.length + 1;
+    let completed = 0;
+
+    const fallbackFontId = project.typography.activeFontId;
+    const fallbackBytes = fontsByIdBytes[fallbackFontId] ?? Object.values(fontsByIdBytes)[0];
+    const fallbackFontName =
+      fontNamesById[fallbackFontId] ?? Object.values(fontNamesById)[0] ?? fallbackFontId;
+
+    if (plans.length > 0) {
+      onProgress?.({
+        currentStep: 0,
+        totalSteps,
+        label: `Building ${plans.length} ${plans.length === 1 ? 'die' : 'dice'} in parallel…`,
       });
-      const clonedMap: Record<string, ArrayBuffer> = {};
-      const transfers: ArrayBuffer[] = [];
-      for (const [fontId, buf] of Object.entries(fontsByIdBytes)) {
-        const cloned = buf.slice(0);
-        clonedMap[fontId] = cloned;
-        transfers.push(cloned);
-      }
-      worker.postMessage(
-        {
-          type: 'exportBatch',
-          requestId,
-          project,
-          fontsByIdBytes: clonedMap,
-          fontNamesById,
-          targetDice,
-        },
-        transfers,
-      );
+    }
+
+    type SingleExportRes = {
+      files: ExportFileEntry[];
+      specRow: DieSpecRow;
+      hasBreach: boolean;
+    };
+
+    const perDiePromises = plans.map((plan: SingleDieExportPlan) => {
+      const fontBytes = fontsByIdBytes[plan.fontId] ?? fallbackBytes;
+      const dieFontName = fontNamesById[plan.fontId] ?? fallbackFontName;
+
+      return this.enqueueWithId<SingleExportRes>({
+        tag: 'export',
+        priority: 20,
+        fontId: plan.fontId,
+        fontBytes,
+        buildPayload: (requestId, fontSlice) => ({
+          message: {
+            type: 'exportSingleDie',
+            requestId,
+            project,
+            plan,
+            fontId: plan.fontId,
+            fontBytes: fontSlice,
+            dieFontName,
+          },
+          transfers: fontSlice ? [fontSlice] : [],
+        }),
+      }).then((res) => {
+        completed += 1;
+        onProgress?.({
+          currentStep: completed,
+          totalSteps,
+          label: `Finished ${plan.shortTag} (${completed}/${plans.length})…`,
+        });
+        return { plan, res };
+      });
     });
+
+    const settled = await Promise.all(perDiePromises);
+
+    const files: ExportFileEntry[] = [];
+    const specRows: DieSpecRow[] = [];
+    const breachedDice: string[] = [];
+
+    for (const { plan, res } of settled) {
+      files.push(...res.files);
+      specRows.push(res.specRow);
+      if (res.hasBreach) breachedDice.push(plan.shortTag);
+    }
+
+    onProgress?.({
+      currentStep: totalSteps,
+      totalSteps,
+      label: 'Writing Caliper Specs & packaging...',
+    });
+
+    const specMarkdown = generateCaliperSpecSheet(project, fallbackFontName, specRows);
+    if (project.exportConfig.exportSpecSheet) {
+      files.push({
+        relativePath: 'Caliper_Specs.md',
+        bytes: new TextEncoder().encode(specMarkdown),
+      });
+    }
+
+    return { files, specMarkdown, breachedDice };
   }
 }
 

@@ -2,6 +2,7 @@ import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import type {
   BlankBreachReport,
   BlankConfig,
+  ClippedFace,
   DieSettings,
   HalfSpacePlane,
 } from '../../types/dice';
@@ -52,7 +53,7 @@ export function generateMatchedBlank(
   engravingDepthMm: number,
   clearanceMm: number,
   bubbleBevelMm: number,
-): { blankManifold: Manifold; breach: BlankBreachReport } {
+): { blankManifold: Manifold; blankFaces: ClippedFace[]; breach: BlankBreachReport } {
   const blankPlanes = buildBlankHalfSpaces(
     masterBasePlanes,
     engravingDepthMm,
@@ -74,6 +75,7 @@ export function generateMatchedBlank(
 
   return {
     blankManifold,
+    blankFaces,
     breach: {
       hasBreach,
       breachVolumeMm3,
