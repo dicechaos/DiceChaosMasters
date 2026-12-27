@@ -9,7 +9,11 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { hasDieCustomOverrides } from '../engine/generator';
-import { solveMoldLayout } from '../engine/mold/moldLayout';
+import {
+  computeCenteredMoldGroupPlacements,
+  computeRotatedMoldGroupPlacements,
+  solveMoldLayout,
+} from '../engine/mold/moldLayout';
 import {
   getDieInstanceLabel,
   getProjectDieOrder,
@@ -22,10 +26,12 @@ import {
 } from '../store/useDiceStore';
 import type {
   DieSettings,
+  MoldEmbossStyle,
   MoldHousingShape,
   MoldKeyPreset,
   MoldPreviewStage,
   MoldTapeFaceMode,
+  MoldWallProfile,
 } from '../types/dice';
 
 type PopoverEl = HTMLDivElement & {
@@ -38,6 +44,9 @@ type SubmenuId =
   | 'face-svg'
   | 'mold-shape'
   | 'mold-preset'
+  | 'mold-wall-profile'
+  | 'mold-brand-mark'
+  | 'mold-logo-style'
   | 'mold-stage'
   | 'mold-tape-face';
 
@@ -142,11 +151,14 @@ function startSafeTriangleBridge(submenu: HTMLElement, clientX: number, clientY:
   };
 
   const extend = (ev: PointerEvent) => {
-    if (ev.target !== submenu || (left ? ev.clientX < lastX : ev.clientX > lastX)) {
+    if (
+      ev.target !== submenu ||
+      (left ? ev.clientX < lastX - 2 : ev.clientX > lastX + 2)
+    ) {
       stop();
       return;
     }
-    lastX = ev.clientX;
+    lastX = left ? Math.max(lastX, ev.clientX) : Math.min(lastX, ev.clientX);
     if (timer !== undefined) clearTimeout(timer);
     timer = setTimeout(stop, 300);
   };
@@ -171,6 +183,7 @@ function StudioContextMenuOpen({
   const moldPreviewStage = useDiceStore((s) => s.moldPreviewStage);
   const moldShowDice = useDiceStore((s) => s.moldShowDice);
   const moldShowSilicone = useDiceStore((s) => s.moldShowSilicone);
+  const moldSelectedDieIds = useDiceStore((s) => s.moldSelectedDieIds);
   const selectDie = useDiceStore((s) => s.selectDie);
   const setViewportMode = useDiceStore((s) => s.setViewportMode);
   const updateDiceSettings = useDiceStore((s) => s.updateDiceSettings);
@@ -181,9 +194,11 @@ function StudioContextMenuOpen({
   const batchUpdateAllFaces = useDiceStore((s) => s.batchUpdateAllFaces);
   const updateMoldFrame = useDiceStore((s) => s.updateMoldFrame);
   const applyMoldKeyPreset = useDiceStore((s) => s.applyMoldKeyPreset);
-  const setMoldDiePlacement = useDiceStore((s) => s.setMoldDiePlacement);
-  const resetSingleMoldDiePlacement = useDiceStore((s) => s.resetSingleMoldDiePlacement);
+  const setMoldDicePlacements = useDiceStore((s) => s.setMoldDicePlacements);
+  const resetMoldSelectedPlacements = useDiceStore((s) => s.resetMoldSelectedPlacements);
   const resetMoldDiePlacements = useDiceStore((s) => s.resetMoldDiePlacements);
+  const setMoldSelectedDieIds = useDiceStore((s) => s.setMoldSelectedDieIds);
+  const selectAllMoldDice = useDiceStore((s) => s.selectAllMoldDice);
   const setMoldPreviewStage = useDiceStore((s) => s.setMoldPreviewStage);
   const setMoldShowDice = useDiceStore((s) => s.setMoldShowDice);
   const setMoldShowSilicone = useDiceStore((s) => s.setMoldShowSilicone);
@@ -255,7 +270,17 @@ function StudioContextMenuOpen({
   }, []);
 
   const ALL_SUBMENUS: SubmenuId[] = useMemo(
-    () => ['emblem', 'face-svg', 'mold-shape', 'mold-preset', 'mold-stage', 'mold-tape-face'],
+    () => [
+      'emblem',
+      'face-svg',
+      'mold-shape',
+      'mold-preset',
+      'mold-wall-profile',
+      'mold-brand-mark',
+      'mold-logo-style',
+      'mold-stage',
+      'mold-tape-face',
+    ],
     [],
   );
 
@@ -595,15 +620,26 @@ function StudioContextMenuOpen({
       }
     }
 
+    // Items inside an open submenu must keep their submenu open and cancel any pending switch/close timer
+    if (btn.closest('.studio-submenu-popover')) {
+      clearPreviewTimer();
+      return;
+    }
+
     if (submenuForThisItem) {
       if (openSubmenu !== submenuForThisItem) {
         clearPreviewTimer();
         previewTimerRef.current = setTimeout(() => {
           openSubmenuFor(submenuForThisItem, false);
         }, 80);
+      } else {
+        clearPreviewTimer();
       }
     } else if (openSubmenu) {
-      hideSubmenu();
+      clearPreviewTimer();
+      previewTimerRef.current = setTimeout(() => {
+        hideSubmenu();
+      }, 110);
     }
   };
 
@@ -647,6 +683,7 @@ function StudioContextMenuOpen({
       <div
         ref={emblemSubmenuRef}
         id="dcm-ctx-emblem-submenu"
+        onPointerEnter={clearPreviewTimer}
         className={`studio-context-popover studio-submenu-popover ${
           !supportsNativePopover && openSubmenu === 'emblem' ? 'fallback-open' : ''
         }`}
@@ -1007,6 +1044,7 @@ function StudioContextMenuOpen({
           <div
             ref={faceSvgSubmenuRef}
             id="dcm-ctx-face-svg-submenu"
+            onPointerEnter={clearPreviewTimer}
             className={`studio-context-popover studio-submenu-popover ${
               !supportsNativePopover && openSubmenu === 'face-svg' ? 'fallback-open' : ''
             }`}
@@ -1427,6 +1465,7 @@ function StudioContextMenuOpen({
             extraSubPopoversRef.current[id] = el;
           }}
           id={domId}
+          onPointerEnter={clearPreviewTimer}
           className={`studio-context-popover studio-submenu-popover ${
             !supportsNativePopover && openSubmenu === id ? 'fallback-open' : ''
           }`}
@@ -1472,21 +1511,28 @@ function StudioContextMenuOpen({
   const renderMoldDieMenu = (menu: Extract<StudioContextMenuTarget, { kind: 'mold-die' }>) => {
     const die = project.dice[menu.dieId];
     const placed = moldLayout?.placedDice.find((d) => d.dieId === menu.dieId);
-    if (!die || !placed) return null;
+    if (!die || !placed || !moldLayout) return null;
 
     const dieLabel = getDieInstanceLabel(die, project);
-    const hasManualOverride = Boolean(project.moldFrame.diePlacements[die.id]);
+    const isMoldGroup =
+      moldSelectedDieIds.length > 1 && moldSelectedDieIds.includes(die.id);
+    const targetPlaced = isMoldGroup
+      ? moldLayout.placedDice.filter((d) => moldSelectedDieIds.includes(d.dieId))
+      : [placed];
+    const targetIds = targetPlaced.map((d) => d.dieId);
+    const hasManualOverride = targetIds.some(
+      (id) => id in project.moldFrame.diePlacements,
+    );
     const rotRounded = Math.round(placed.rotationDeg);
+    const anyRotated = targetPlaced.some((d) => Math.abs(d.rotationDeg) >= 0.5);
+    const centroidX = targetPlaced.reduce((s, d) => s + d.xMm, 0) / targetPlaced.length;
+    const centroidY = targetPlaced.reduce((s, d) => s + d.yMm, 0) / targetPlaced.length;
 
     const rotateBy = (delta: number, fromPointer: boolean) => {
-      setMoldDiePlacement(
-        die.id,
-        {
-          xMm: placed.xMm,
-          yMm: placed.yMm,
-          rotationDeg: (placed.rotationDeg + delta + 360) % 360,
-        },
+      setMoldDicePlacements(
+        computeRotatedMoldGroupPlacements(targetPlaced, delta),
         true,
+        'mold-rot',
       );
       closeMenu(fromPointer);
     };
@@ -1494,9 +1540,11 @@ function StudioContextMenuOpen({
     return (
       <>
         <div className="studio-menu-header" aria-hidden="true">
-          <span className="studio-menu-title">{dieLabel}</span>
+          <span className="studio-menu-title">
+            {isMoldGroup ? `Group (${targetPlaced.length} Dice)` : dieLabel}
+          </span>
           <span className="studio-menu-badge">
-            Face {placed.restingFaceLabel} ↓ · {rotRounded}°
+            {isMoldGroup ? `Anchor: ${dieLabel}` : `Face ${placed.restingFaceLabel} ↓ · ${rotRounded}°`}
           </span>
         </div>
 
@@ -1504,7 +1552,11 @@ function StudioContextMenuOpen({
           ref={rootMenuRef}
           tabIndex={-1}
           className="studio-menu-list"
-          aria-label={`${dieLabel} mold layout actions`}
+          aria-label={
+            isMoldGroup
+              ? `Selected ${targetPlaced.length} dice mold layout actions`
+              : `${dieLabel} mold layout actions`
+          }
           onKeyDown={(e) => handleMenuKeyDown(e, 'root')}
           {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
         >
@@ -1513,10 +1565,12 @@ function StudioContextMenuOpen({
             onPointerMove={(e) => handleItemPointerMove(e)}
             onClick={(e) => rotateBy(15, e.detail > 0)}
           >
-            <span>Rotate +15°</span>
-            <span className="hint" aria-hidden="true">
-              {(rotRounded + 15) % 360}°
-            </span>
+            <span>{isMoldGroup ? 'Rotate Group +15°' : 'Rotate +15°'}</span>
+            {!isMoldGroup && (
+              <span className="hint" aria-hidden="true">
+                {(rotRounded + 15) % 360}°
+              </span>
+            )}
           </button>
 
           <button
@@ -1524,10 +1578,12 @@ function StudioContextMenuOpen({
             onPointerMove={(e) => handleItemPointerMove(e)}
             onClick={(e) => rotateBy(-15, e.detail > 0)}
           >
-            <span>Rotate −15°</span>
-            <span className="hint" aria-hidden="true">
-              {(rotRounded + 345) % 360}°
-            </span>
+            <span>{isMoldGroup ? 'Rotate Group −15°' : 'Rotate −15°'}</span>
+            {!isMoldGroup && (
+              <span className="hint" aria-hidden="true">
+                {(rotRounded + 345) % 360}°
+              </span>
+            )}
           </button>
 
           <button
@@ -1535,44 +1591,46 @@ function StudioContextMenuOpen({
             onPointerMove={(e) => handleItemPointerMove(e)}
             onClick={(e) => rotateBy(90, e.detail > 0)}
           >
-            <span>Rotate +90°</span>
-            <span className="hint" aria-hidden="true">
-              {(rotRounded + 90) % 360}°
-            </span>
+            <span>{isMoldGroup ? 'Rotate Group +90°' : 'Rotate +90°'}</span>
+            {!isMoldGroup && (
+              <span className="hint" aria-hidden="true">
+                {(rotRounded + 90) % 360}°
+              </span>
+            )}
           </button>
 
           <button
             type="button"
-            disabled={Math.abs(placed.rotationDeg) < 0.5}
+            disabled={!anyRotated}
             onPointerMove={(e) => handleItemPointerMove(e)}
             onClick={(e) => {
-              setMoldDiePlacement(
-                die.id,
-                { xMm: placed.xMm, yMm: placed.yMm, rotationDeg: 0 },
-                true,
-              );
+              const updates: Record<string, { xMm: number; yMm: number; rotationDeg: number }> = {};
+              for (const d of targetPlaced) {
+                updates[d.dieId] = { xMm: d.xMm, yMm: d.yMm, rotationDeg: 0 };
+              }
+              setMoldDicePlacements(updates, true, 'mold-rot');
               closeMenu(e.detail > 0);
             }}
           >
-            <span>Reset Rotation (0°)</span>
+            <span>{isMoldGroup ? 'Reset Group Rotations (0°)' : 'Reset Rotation (0°)'}</span>
           </button>
 
           <hr />
 
           <button
             type="button"
-            disabled={Math.hypot(placed.xMm, placed.yMm) < 0.2}
+            disabled={Math.hypot(centroidX, centroidY) < 0.2}
             onPointerMove={(e) => handleItemPointerMove(e)}
             onClick={(e) => {
-              setMoldDiePlacement(
-                die.id,
-                { xMm: 0, yMm: 0, rotationDeg: placed.rotationDeg },
+              setMoldDicePlacements(
+                computeCenteredMoldGroupPlacements(targetPlaced),
                 true,
+                'mold-center',
               );
               closeMenu(e.detail > 0);
             }}
           >
-            <span>Center at Origin (0, 0)</span>
+            <span>{isMoldGroup ? 'Center Group at Origin (0, 0)' : 'Center at Origin (0, 0)'}</span>
           </button>
 
           <button
@@ -1580,11 +1638,42 @@ function StudioContextMenuOpen({
             disabled={!hasManualOverride}
             onPointerMove={(e) => handleItemPointerMove(e)}
             onClick={(e) => {
-              resetSingleMoldDiePlacement(die.id);
+              resetMoldSelectedPlacements(targetIds);
               closeMenu(e.detail > 0);
             }}
           >
-            <span>Reset Only This Die to Auto-Pack</span>
+            <span>
+              {isMoldGroup ? 'Reset Selected Dice to Auto-Pack' : 'Reset Only This Die to Auto-Pack'}
+            </span>
+          </button>
+
+          <hr />
+
+          {isMoldGroup && (
+            <button
+              type="button"
+              onPointerMove={(e) => handleItemPointerMove(e)}
+              onClick={(e) => {
+                setMoldSelectedDieIds([die.id]);
+                closeMenu(e.detail > 0);
+              }}
+            >
+              <span>Select Only {dieLabel}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              selectAllMoldDice();
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Select All Placed Dice</span>
+            <span className="hint" aria-hidden="true">
+              Ctrl+A
+            </span>
           </button>
 
           <hr />
@@ -1704,6 +1793,19 @@ function StudioContextMenuOpen({
             (val) => applyMoldKeyPreset(val),
           )}
 
+          {renderRadioSubmenu<MoldWallProfile>(
+            'mold-wall-profile',
+            'Wall Profile',
+            'Outer wall profile',
+            mf.wallProfile,
+            [
+              { value: 'flanged_slim', label: 'Flanged Slim (Fast Print)' },
+              { value: 'smooth_taper', label: 'Smooth Taper (Conical)' },
+              { value: 'straight', label: 'Straight Uniform Wall' },
+            ],
+            (val) => updateMoldFrame({ wallProfile: val }),
+          )}
+
           <hr />
 
           <button
@@ -1749,18 +1851,29 @@ function StudioContextMenuOpen({
             </button>
           )}
 
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={mf.enableOuterSvg}
-            onPointerMove={(e) => handleItemPointerMove(e)}
-            onClick={(e) => {
-              updateMoldFrame({ enableOuterSvg: !mf.enableOuterSvg });
-              closeMenu(e.detail > 0);
-            }}
-          >
-            <span>Outer-Wall SVG Branding</span>
-          </button>
+          {renderRadioSubmenu<MoldEmbossStyle>(
+            'mold-brand-mark',
+            'DiceChaos.com/Masters Mark',
+            'DiceChaos.com/Masters mark style',
+            mf.brandMarkStyle,
+            [
+              { value: 'deboss', label: 'Deboss (Recessed)' },
+              { value: 'emboss', label: 'Emboss (Raised)' },
+            ],
+            (val) => updateMoldFrame({ brandMarkStyle: val }),
+          )}
+
+          {renderRadioSubmenu<MoldEmbossStyle>(
+            'mold-logo-style',
+            'App Logo Relief',
+            'App logo relief style',
+            mf.outerSvgStyle,
+            [
+              { value: 'emboss', label: 'Emboss (Raised)' },
+              { value: 'deboss', label: 'Deboss (Recessed)' },
+            ],
+            (val) => updateMoldFrame({ outerSvgStyle: val }),
+          )}
 
           <hr />
 
@@ -1787,6 +1900,36 @@ function StudioContextMenuOpen({
           >
             <span>Auto-Pack All Dice</span>
           </button>
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              selectAllMoldDice();
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Select All Placed Dice</span>
+            <span className="hint" aria-hidden="true">
+              Ctrl+A
+            </span>
+          </button>
+
+          {moldSelectedDieIds.length > 0 && (
+            <button
+              type="button"
+              onPointerMove={(e) => handleItemPointerMove(e)}
+              onClick={(e) => {
+                setMoldSelectedDieIds([]);
+                closeMenu(e.detail > 0);
+              }}
+            >
+              <span>Clear Selection ({moldSelectedDieIds.length})</span>
+              <span className="hint" aria-hidden="true">
+                Esc
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1852,6 +1995,36 @@ function StudioContextMenuOpen({
           >
             <span>Auto-Pack All Dice</span>
           </button>
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              selectAllMoldDice();
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Select All Placed Dice</span>
+            <span className="hint" aria-hidden="true">
+              Ctrl+A
+            </span>
+          </button>
+
+          {moldSelectedDieIds.length > 0 && (
+            <button
+              type="button"
+              onPointerMove={(e) => handleItemPointerMove(e)}
+              onClick={(e) => {
+                setMoldSelectedDieIds([]);
+                closeMenu(e.detail > 0);
+              }}
+            >
+              <span>Clear Selection ({moldSelectedDieIds.length})</span>
+              <span className="hint" aria-hidden="true">
+                Esc
+              </span>
+            </button>
+          )}
 
           {renderRadioSubmenu<MoldTapeFaceMode>(
             'mold-tape-face',

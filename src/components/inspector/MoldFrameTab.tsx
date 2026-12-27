@@ -9,15 +9,22 @@ import {
   RotateCw,
   Shuffle,
 } from 'lucide-react';
-import { solveMoldLayout } from '../../engine/mold/moldLayout';
+import { DICE_CHAOS_APP_LOGO_SVG } from '../../engine/assets/diceChaosAppLogo';
+import {
+  computeRotatedMoldGroupPlacements,
+  solveMoldLayout,
+} from '../../engine/mold/moldLayout';
 import { getDieInstanceLabel, getProjectDieOrder } from '../../engine/presets';
 import { useDiceStore } from '../../store/useDiceStore';
 import type {
   MoldEmbossStyle,
   MoldHousingShape,
   MoldKeyPreset,
+  MoldLogoSide,
+  MoldLogoVerticalAlign,
   MoldSizingMode,
   MoldTapeFaceMode,
+  MoldWallProfile,
   PressurePotPreset,
 } from '../../types/dice';
 import { StudioSlider } from '../StudioSlider';
@@ -26,13 +33,14 @@ export const MoldFrameTab = memo(function MoldFrameTab() {
   const project = useDiceStore((s) => s.project);
   const trayResults = useDiceStore((s) => s.trayResults);
   const activeResult = useDiceStore((s) => s.activeResult);
-  const moldSelectedDieId = useDiceStore((s) => s.moldSelectedDieId);
+  const moldSelectedDieIds = useDiceStore((s) => s.moldSelectedDieIds);
   const isExportingMold = useDiceStore((s) => s.isExportingMold);
   const moldError = useDiceStore((s) => s.moldError);
 
   const updateMoldFrame = useDiceStore((s) => s.updateMoldFrame);
   const applyMoldKeyPreset = useDiceStore((s) => s.applyMoldKeyPreset);
-  const setMoldDiePlacement = useDiceStore((s) => s.setMoldDiePlacement);
+  const setMoldSelectedDieIds = useDiceStore((s) => s.setMoldSelectedDieIds);
+  const setMoldDicePlacements = useDiceStore((s) => s.setMoldDicePlacements);
   const resetMoldDiePlacements = useDiceStore((s) => s.resetMoldDiePlacements);
   const exportMoldFrameOnly = useDiceStore((s) => s.exportMoldFrameOnly);
 
@@ -58,20 +66,48 @@ export const MoldFrameTab = memo(function MoldFrameTab() {
   const isRound =
     config.housingShape === 'round_cylinder' || config.housingShape === 'single_die_cup';
   const hasManualPlacements = Object.keys(config.diePlacements).length > 0;
-  const selectedPlacedDie = moldSelectedDieId
-    ? layout.placedDice.find((d) => d.dieId === moldSelectedDieId) ?? null
-    : null;
+  const activeLogoSides: MoldLogoSide[] =
+    config.outerSvgSides && config.outerSvgSides.length > 0
+      ? config.outerSvgSides
+      : ['front'];
 
-  const rotateSelectedDie = (deltaDeg: number) => {
-    if (!selectedPlacedDie) return;
-    setMoldDiePlacement(
-      selectedPlacedDie.dieId,
-      {
-        xMm: selectedPlacedDie.xMm,
-        yMm: selectedPlacedDie.yMm,
-        rotationDeg: (selectedPlacedDie.rotationDeg + deltaDeg + 360) % 360,
-      },
+  const setLogoSides = (nextSides: MoldLogoSide[]) => {
+    const safeSides: MoldLogoSide[] = nextSides.length > 0 ? nextSides : ['front'];
+    const legacyCount: 1 | 2 | 4 =
+      safeSides.length <= 1 ? 1 : safeSides.length <= 2 ? 2 : 4;
+    updateMoldFrame({
+      enableOuterSvg: true,
+      outerSvgSides: safeSides,
+      outerSvgCount: legacyCount,
+    });
+  };
+
+  const toggleLogoSide = (side: MoldLogoSide) => {
+    const has = activeLogoSides.includes(side);
+    if (has) {
+      if (activeLogoSides.length <= 1) return; // Keep at least 1 side active for brand attribution
+      setLogoSides(activeLogoSides.filter((s) => s !== side));
+    } else {
+      setLogoSides([...activeLogoSides, side]);
+    }
+  };
+
+  const isSidesPresetActive = (preset: MoldLogoSide[]) =>
+    preset.length === activeLogoSides.length &&
+    preset.every((s) => activeLogoSides.includes(s));
+
+  const selectedPlacedDice = useMemo(() => {
+    if (moldSelectedDieIds.length === 0) return [];
+    const sel = new Set(moldSelectedDieIds);
+    return layout.placedDice.filter((d) => sel.has(d.dieId));
+  }, [layout.placedDice, moldSelectedDieIds]);
+
+  const rotateSelectedDice = (deltaDeg: number) => {
+    if (selectedPlacedDice.length === 0) return;
+    setMoldDicePlacements(
+      computeRotatedMoldGroupPlacements(selectedPlacedDice, deltaDeg),
       true,
+      'mold-rot',
     );
   };
 
@@ -148,8 +184,35 @@ export const MoldFrameTab = memo(function MoldFrameTab() {
           </div>
 
           <div className="field-row">
+            <label htmlFor="mold-wall-profile-select" className="field-label-line">
+              <span>Wall Profile</span>
+              <span className="field-value">
+                {layout.frameMaterial.savedPct >= 3
+                  ? `−${Math.round(layout.frameMaterial.savedPct)}% material`
+                  : '0° Inner Bore'}
+              </span>
+            </label>
+            <select
+              id="mold-wall-profile-select"
+              className="studio-select"
+              value={config.wallProfile}
+              onChange={(e) =>
+                updateMoldFrame({ wallProfile: e.target.value as MoldWallProfile })
+              }
+            >
+              <option value="flanged_slim">Flanged Slim (Fast Print · Strong)</option>
+              <option value="smooth_taper">Smooth Taper (Conical Draft)</option>
+              <option value="straight">Straight Uniform Wall</option>
+            </select>
+          </div>
+
+          <div className="field-row">
             <label htmlFor="mold-wall-slider" className="field-label-line">
-              <span>Frame Wall Thickness</span>
+              <span>
+                {config.wallProfile === 'straight'
+                  ? 'Frame Wall Thickness'
+                  : 'Base Tape-Flange Thickness'}
+              </span>
               <span className="field-value">{config.wallThicknessMm.toFixed(1)} mm</span>
             </label>
             <StudioSlider
@@ -163,6 +226,33 @@ export const MoldFrameTab = memo(function MoldFrameTab() {
               onChange={(v) => updateMoldFrame({ wallThicknessMm: v }, 'wall')}
             />
           </div>
+
+          {config.wallProfile !== 'straight' && (
+            <>
+              <div className="field-row">
+                <label htmlFor="mold-slim-wall-slider" className="field-label-line">
+                  <span>Upper Slim Wall</span>
+                  <span className="field-value">
+                    {Math.min(config.slimUpperWallMm, config.wallThicknessMm).toFixed(1)} mm
+                  </span>
+                </label>
+                <StudioSlider
+                  id="mold-slim-wall-slider"
+                  min={1.8}
+                  max={config.wallThicknessMm}
+                  step={0.2}
+                  value={Math.min(config.slimUpperWallMm, config.wallThicknessMm)}
+                  numberAriaLabel="Upper slim wall thickness in mm"
+                  ariaValueText={`${Math.min(config.slimUpperWallMm, config.wallThicknessMm).toFixed(1)} mm`}
+                  onChange={(v) => updateMoldFrame({ slimUpperWallMm: v }, 'slimWall')}
+                />
+              </div>
+              <p className="field-hint">
+                Inner bore stays 100% straight (0°) for smooth push-through. 2.2–2.6 mm prints as
+                pure solid FDM walls with zero slow infill.
+              </p>
+            </>
+          )}
 
           {config.sizingMode === 'manual' ? (
             <>
@@ -392,17 +482,30 @@ export const MoldFrameTab = memo(function MoldFrameTab() {
             />
           </div>
 
-          {selectedPlacedDie && (
+          {selectedPlacedDice.length > 0 && (
             <div className="mold-selected-die-bar">
               <span>
-                Selected: <strong>{selectedPlacedDie.shortTag}</strong> ({Math.round(selectedPlacedDie.rotationDeg)}°)
+                {selectedPlacedDice.length === 1 ? (
+                  <>
+                    Selected: <strong>{selectedPlacedDice[0].shortTag}</strong> (
+                    {Math.round(selectedPlacedDice[0].rotationDeg)}°)
+                  </>
+                ) : (
+                  <>
+                    Selected: <strong>{selectedPlacedDice.length} dice</strong> (Group)
+                  </>
+                )}
               </span>
               <div className="header-group">
                 <button
                   type="button"
                   className="btn btn-compact"
-                  onClick={() => rotateSelectedDie(-15)}
-                  title="Rotate die counter-clockwise 15°"
+                  onClick={() => rotateSelectedDice(-15)}
+                  title={
+                    selectedPlacedDice.length === 1
+                      ? 'Rotate die counter-clockwise 15°'
+                      : 'Rotate selected group counter-clockwise 15°'
+                  }
                 >
                   <RotateCcw size={12} aria-hidden="true" />
                   -15°
@@ -410,15 +513,32 @@ export const MoldFrameTab = memo(function MoldFrameTab() {
                 <button
                   type="button"
                   className="btn btn-compact"
-                  onClick={() => rotateSelectedDie(15)}
-                  title="Rotate die clockwise 15°"
+                  onClick={() => rotateSelectedDice(15)}
+                  title={
+                    selectedPlacedDice.length === 1
+                      ? 'Rotate die clockwise 15°'
+                      : 'Rotate selected group clockwise 15°'
+                  }
                 >
                   <RotateCw size={12} aria-hidden="true" />
                   +15°
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  onClick={() => setMoldSelectedDieIds([])}
+                  title="Clear selection (Esc)"
+                >
+                  Clear
+                </button>
               </div>
             </div>
           )}
+
+          <p className="field-hint">
+            Tip: Ctrl/Shift+Click dice, Shift+Drag on the tape bed, or use Box Select to move and
+            rotate multiple dice together.
+          </p>
 
           <button
             type="button"
@@ -594,107 +714,254 @@ export const MoldFrameTab = memo(function MoldFrameTab() {
             Inner cylinder walls stay 100% smooth so cured silicone glides through effortlessly.
           </p>
 
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={config.enableOuterSvg}
-              onChange={(e) => updateMoldFrame({ enableOuterSvg: e.target.checked })}
-            />
-            <span>Outer-Wall SVG Emblem Branding</span>
-          </label>
-
-          {config.enableOuterSvg && (
-            <>
-              <div className="field-row">
-                <label htmlFor="mold-svg-select" className="field-label-line">
-                  <span>Emblem SVG</span>
-                </label>
-                <select
-                  id="mold-svg-select"
-                  className="studio-select"
-                  value={config.outerSvgId}
-                  onChange={(e) => updateMoldFrame({ outerSvgId: e.target.value })}
+          <div className="field-row">
+            <span className="field-label-line">
+              <span>DiceChaos.com/Masters Mark</span>
+              <span className="field-value">Front Base Rim</span>
+            </span>
+            <div
+              className="theme-segment"
+              role="group"
+              aria-label="DiceChaos.com/Masters mark style"
+            >
+              {(
+                [
+                  ['deboss', 'Deboss'],
+                  ['emboss', 'Emboss'],
+                ] as Array<[MoldEmbossStyle, string]>
+              ).map(([st, label]) => (
+                <button
+                  key={st}
+                  type="button"
+                  className="btn btn-compact"
+                  aria-pressed={config.brandMarkStyle === st}
+                  onClick={() => updateMoldFrame({ brandMarkStyle: st })}
                 >
-                  {project.svgAssets.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-              <div className="field-row">
-                <span className="control-label">Sides &amp; Relief Style</span>
-                <div className="header-group" style={{ justifyContent: 'space-between', width: '100%' }}>
-                  <div className="theme-segment" role="group" aria-label="Outer logo count">
-                    {([1, 2, 4] as Array<1 | 2 | 4>).map((cnt) => (
-                      <button
-                        key={cnt}
-                        type="button"
-                        className="btn btn-compact"
-                        aria-pressed={config.outerSvgCount === cnt}
-                        onClick={() => updateMoldFrame({ outerSvgCount: cnt })}
-                      >
-                        {cnt}×
-                      </button>
-                    ))}
-                  </div>
-                  <div className="theme-segment" role="group" aria-label="Outer logo relief style">
-                    {(
-                      [
-                        ['emboss', 'Emboss'],
-                        ['deboss', 'Deboss'],
-                      ] as Array<[MoldEmbossStyle, string]>
-                    ).map(([st, label]) => (
-                      <button
-                        key={st}
-                        type="button"
-                        className="btn btn-compact"
-                        aria-pressed={config.outerSvgStyle === st}
-                        onClick={() => updateMoldFrame({ outerSvgStyle: st })}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+          <div className="field-row">
+            <span className="field-label-line">
+              <span>Dice Chaos Masters App Logo</span>
+              <span className="field-value">
+                {activeLogoSides.length === 4
+                  ? 'All 4 Sides'
+                  : activeLogoSides.length === 1
+                    ? activeLogoSides[0].charAt(0).toUpperCase() + activeLogoSides[0].slice(1)
+                    : `${activeLogoSides.length} Sides`}
+              </span>
+            </span>
+
+            <div className="mold-logo-compass" role="group" aria-label="App logo side placement">
+              <button
+                type="button"
+                className="mold-compass-side-btn"
+                aria-pressed={activeLogoSides.includes('back')}
+                title={
+                  activeLogoSides.length === 1 && activeLogoSides[0] === 'back'
+                    ? 'At least 1 side displays the Dice Chaos Masters App Logo'
+                    : 'Toggle App Logo on Back wall (90° — above Master Key)'
+                }
+                onClick={() => toggleLogoSide('back')}
+              >
+                Back
+              </button>
+
+              <div className="mold-compass-mid">
+                <button
+                  type="button"
+                  className="mold-compass-side-btn"
+                  aria-pressed={activeLogoSides.includes('left')}
+                  title={
+                    activeLogoSides.length === 1 && activeLogoSides[0] === 'left'
+                      ? 'At least 1 side displays the Dice Chaos Masters App Logo'
+                      : 'Toggle App Logo on Left wall (180°)'
+                  }
+                  onClick={() => toggleLogoSide('left')}
+                >
+                  Left
+                </button>
+
+                <div
+                  className={`mold-compass-frame ${isRound ? 'is-round' : 'is-rect'}`}
+                  aria-hidden="true"
+                >
+                  <span
+                    className="mold-compass-logo-svg"
+                    style={
+                      isRound && config.outerSvgAngleOffsetDeg !== 0
+                        ? { transform: `rotate(${-config.outerSvgAngleOffsetDeg}deg)` }
+                        : undefined
+                    }
+                    dangerouslySetInnerHTML={{ __html: DICE_CHAOS_APP_LOGO_SVG }}
+                  />
                 </div>
+
+                <button
+                  type="button"
+                  className="mold-compass-side-btn"
+                  aria-pressed={activeLogoSides.includes('right')}
+                  title={
+                    activeLogoSides.length === 1 && activeLogoSides[0] === 'right'
+                      ? 'At least 1 side displays the Dice Chaos Masters App Logo'
+                      : 'Toggle App Logo on Right wall (0°)'
+                  }
+                  onClick={() => toggleLogoSide('right')}
+                >
+                  Right
+                </button>
               </div>
 
-              <div className="field-row">
-                <label htmlFor="mold-svg-height-slider" className="field-label-line">
-                  <span>Emblem Height</span>
-                  <span className="field-value">{config.outerSvgHeightMm.toFixed(0)} mm</span>
-                </label>
-                <StudioSlider
-                  id="mold-svg-height-slider"
-                  min={10}
-                  max={36}
-                  step={1}
-                  value={config.outerSvgHeightMm}
-                  numberAriaLabel="Outer emblem height in mm"
-                  ariaValueText={`${config.outerSvgHeightMm.toFixed(0)} mm`}
-                  onChange={(v) => updateMoldFrame({ outerSvgHeightMm: v }, 'svgH')}
-                />
-              </div>
+              <button
+                type="button"
+                className="mold-compass-side-btn"
+                aria-pressed={activeLogoSides.includes('front')}
+                title={
+                  activeLogoSides.length === 1 && activeLogoSides[0] === 'front'
+                    ? 'At least 1 side displays the Dice Chaos Masters App Logo'
+                    : 'Toggle App Logo on Front wall (270° — above URL mark)'
+                }
+                onClick={() => toggleLogoSide('front')}
+              >
+                Front
+              </button>
+            </div>
 
-              <div className="field-row">
-                <label htmlFor="mold-svg-relief-slider" className="field-label-line">
-                  <span>Relief Depth</span>
-                  <span className="field-value">{config.outerSvgReliefMm.toFixed(1)} mm</span>
-                </label>
-                <StudioSlider
-                  id="mold-svg-relief-slider"
-                  min={0.5}
-                  max={2.4}
-                  step={0.1}
-                  value={config.outerSvgReliefMm}
-                  numberAriaLabel="Outer emblem relief depth in mm"
-                  ariaValueText={`${config.outerSvgReliefMm.toFixed(1)} mm`}
-                  onChange={(v) => updateMoldFrame({ outerSvgReliefMm: v }, 'svgRel')}
-                />
-              </div>
-            </>
+            <div className="mold-compass-presets" role="group" aria-label="App logo placement presets">
+              {(
+                [
+                  ['Front', ['front']],
+                  ['Sides', ['left', 'right']],
+                  ['Front + Back', ['front', 'back']],
+                  ['All 4', ['front', 'back', 'left', 'right']],
+                ] as Array<[string, MoldLogoSide[]]>
+              ).map(([label, preset]) => (
+                <button
+                  key={label}
+                  type="button"
+                  className="btn btn-compact"
+                  aria-pressed={isSidesPresetActive(preset)}
+                  onClick={() => setLogoSides(preset)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field-row">
+            <span className="control-label">Vertical Placement</span>
+            <div
+              className="theme-segment"
+              role="group"
+              aria-label="App logo vertical placement"
+            >
+              {(
+                [
+                  ['below_pour', 'Below Pour'],
+                  ['center', 'Center'],
+                  ['upper', 'Upper'],
+                ] as Array<[MoldLogoVerticalAlign, string]>
+              ).map(([align, label]) => (
+                <button
+                  key={align}
+                  type="button"
+                  className="btn btn-compact"
+                  aria-pressed={config.outerSvgVerticalAlign === align}
+                  onClick={() => updateMoldFrame({ outerSvgVerticalAlign: align })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field-row">
+            <span className="control-label">App Logo Relief Style</span>
+            <div className="theme-segment" role="group" aria-label="App logo relief style">
+              {(
+                [
+                  ['emboss', 'Emboss'],
+                  ['deboss', 'Deboss'],
+                ] as Array<[MoldEmbossStyle, string]>
+              ).map(([st, label]) => (
+                <button
+                  key={st}
+                  type="button"
+                  className="btn btn-compact"
+                  aria-pressed={config.outerSvgStyle === st}
+                  onClick={() => updateMoldFrame({ outerSvgStyle: st })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {isRound && (
+            <div className="field-row">
+              <label htmlFor="mold-svg-rot-slider" className="field-label-line">
+                <span>Rotation Offset</span>
+                <span className="field-value">
+                  {config.outerSvgAngleOffsetDeg > 0
+                    ? `+${config.outerSvgAngleOffsetDeg}°`
+                    : `${config.outerSvgAngleOffsetDeg}°`}
+                </span>
+              </label>
+              <StudioSlider
+                id="mold-svg-rot-slider"
+                min={-45}
+                max={45}
+                step={15}
+                value={config.outerSvgAngleOffsetDeg}
+                numberAriaLabel="App logo angular rotation offset in degrees"
+                ariaValueText={`${config.outerSvgAngleOffsetDeg} degrees`}
+                onChange={(v) => updateMoldFrame({ outerSvgAngleOffsetDeg: v }, 'svgRot')}
+              />
+            </div>
           )}
+
+          <div className="field-row">
+            <label htmlFor="mold-svg-height-slider" className="field-label-line">
+              <span>Logo Height</span>
+              <span className="field-value">{config.outerSvgHeightMm.toFixed(0)} mm</span>
+            </label>
+            <StudioSlider
+              id="mold-svg-height-slider"
+              min={10}
+              max={32}
+              step={1}
+              value={config.outerSvgHeightMm}
+              numberAriaLabel="App logo height in mm"
+              ariaValueText={`${config.outerSvgHeightMm.toFixed(0)} mm`}
+              onChange={(v) => updateMoldFrame({ outerSvgHeightMm: v }, 'svgH')}
+            />
+          </div>
+
+          <div className="field-row">
+            <label htmlFor="mold-svg-relief-slider" className="field-label-line">
+              <span>Relief Depth</span>
+              <span className="field-value">{config.outerSvgReliefMm.toFixed(1)} mm</span>
+            </label>
+            <StudioSlider
+              id="mold-svg-relief-slider"
+              min={0.5}
+              max={2.2}
+              step={0.1}
+              value={config.outerSvgReliefMm}
+              numberAriaLabel="App logo relief depth in mm"
+              ariaValueText={`${config.outerSvgReliefMm.toFixed(1)} mm`}
+              onChange={(v) => updateMoldFrame({ outerSvgReliefMm: v }, 'svgRel')}
+            />
+          </div>
+
+          <p className="field-hint">
+            Your dice masters are 100% yours; mold frames carry the Dice Chaos Masters mark &amp;
+            logo.
+          </p>
 
           <label className="checkbox-label">
             <input
@@ -773,6 +1040,22 @@ export const MoldFrameTab = memo(function MoldFrameTab() {
                   {layout.silicone.partAG.toFixed(0)} g + {layout.silicone.partBG.toFixed(0)} g
                 </strong>
               </div>
+            </div>
+            <div className="mold-material-row">
+              <div>
+                <span className="hud-metric-label">Frame Print Est.</span>
+                <strong className="hud-metric-value">
+                  ~{layout.frameMaterial.volumeCm3.toFixed(0)} cm³ · ~
+                  {layout.frameMaterial.plaGrams.toFixed(0)} g PLA
+                </strong>
+              </div>
+              {layout.frameMaterial.savedPct >= 3 ? (
+                <span className="mold-savings-pill">
+                  −{Math.round(layout.frameMaterial.savedPct)}% vs straight
+                </span>
+              ) : (
+                <span className="field-value">Uniform wall</span>
+              )}
             </div>
           </div>
 

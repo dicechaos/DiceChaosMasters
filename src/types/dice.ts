@@ -221,6 +221,9 @@ export interface ExportConfig {
 
 export type MoldHousingShape = 'round_cylinder' | 'rounded_rect' | 'single_die_cup';
 export type MoldSizingMode = 'auto_fit' | 'manual';
+export type MoldWallProfile = 'flanged_slim' | 'smooth_taper' | 'straight';
+export type MoldLogoSide = 'front' | 'back' | 'left' | 'right';
+export type MoldLogoVerticalAlign = 'below_pour' | 'center' | 'upper';
 export type MoldKeyPreset = 'pro_sop' | 'v2_asymmetric' | 'tapered_dimples' | 'four_corner' | 'none';
 export type MoldTapeFaceMode = 'highest' | 'lowest' | 'flattest';
 export type MoldEmbossStyle = 'emboss' | 'deboss';
@@ -245,6 +248,9 @@ export interface MoldFrameConfig {
   rectCornerRadiusMm: number;
   manualTotalHeightMm: number;
   wallThicknessMm: number;
+  wallProfile: MoldWallProfile;
+  /** Slim upper wall thickness (mm) for flanged_slim & smooth_taper profiles (inner bore stays vertical) */
+  slimUpperWallMm: number;
   minInterDieWallMm: number;
   minOuterWallMm: number;
   baseOverpourMm: number;
@@ -265,6 +271,12 @@ export interface MoldFrameConfig {
   enableOuterSvg: boolean;
   outerSvgId: string;
   outerSvgCount: 0 | 1 | 2 | 4;
+  /** Active sides displaying the always-on Dice Chaos Masters App Logo (at least 1 side) */
+  outerSvgSides: MoldLogoSide[];
+  /** Vertical placement zone on the outer wall ('below_pour' keeps witness rings off the logo) */
+  outerSvgVerticalAlign: MoldLogoVerticalAlign;
+  /** Angular rotation offset in degrees around round/cup cylinders (-45°..+45°) */
+  outerSvgAngleOffsetDeg: number;
   outerSvgStyle: MoldEmbossStyle;
   outerSvgReliefMm: number;
   outerSvgHeightMm: number;
@@ -272,6 +284,8 @@ export interface MoldFrameConfig {
   outerLabelText: string;
   outerLabelStyle: MoldEmbossStyle;
   enableOuterPourRings: boolean;
+  /** Hardcoded "DiceChaos.com/masters" front base-rim mark style ('deboss' | 'emboss') */
+  brandMarkStyle: MoldEmbossStyle;
   siliconeDensityGPerMl: number;
   pressurePotPreset: PressurePotPreset;
   customPotDiameterMm: number;
@@ -331,6 +345,17 @@ export interface MoldPressurePotCheck {
   marginMm: number;
 }
 
+export interface MoldFrameMaterialEstimate {
+  wallProfile: MoldWallProfile;
+  baseWallMm: number;
+  effectiveUpperWallMm: number;
+  volumeCm3: number;
+  plaGrams: number;
+  resinMl: number;
+  straightVolumeCm3: number;
+  savedPct: number;
+}
+
 export interface MoldLayoutSolution {
   housingShape: MoldHousingShape;
   outerDiameterMm: number;
@@ -350,6 +375,7 @@ export interface MoldLayoutSolution {
   keyFootprints: MoldKeyFootprint[];
   silicone: MoldSiliconeEstimate;
   potCheck: MoldPressurePotCheck;
+  frameMaterial: MoldFrameMaterialEstimate;
   hasCollisions: boolean;
   hasTightClearance: boolean;
   minClearanceMm: number;

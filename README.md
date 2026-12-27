@@ -54,16 +54,16 @@
 
 ## Download & Install
 
-Grab the latest **Public Beta (`v1.0.0-beta.7`)** installers or portable packages from **[GitHub Releases](https://github.com/dicechaos/DiceChaosMasters/releases)**:
+Grab the latest **Public Beta (`v1.0.0-beta.8`)** installers or portable packages from **[GitHub Releases](https://github.com/dicechaos/DiceChaosMasters/releases)**:
 
 - **Windows (x64):**
-  - `dice-chaos-masters-1.0.0-beta.7-setup.exe` *(NSIS installer with Start Menu, Desktop shortcuts & built-in GitHub auto-updates)*
-  - `dice-chaos-masters-1.0.0-beta.7-win-x64-portable.zip` *(Extract anywhere and run `DiceChaosMasters.exe`)*
+  - `dice-chaos-masters-1.0.0-beta.8-setup.exe` *(NSIS installer with Start Menu, Desktop shortcuts & built-in GitHub auto-updates)*
+  - `dice-chaos-masters-1.0.0-beta.8-win-x64-portable.zip` *(Extract anywhere and run `DiceChaosMasters.exe`)*
 - **macOS (Apple Silicon & Intel):**
-  - `dice-chaos-masters-1.0.0-beta.7-arm64.dmg` / `dice-chaos-masters-1.0.0-beta.7-x64.dmg` *(Disk image installers)*
-  - `dice-chaos-masters-1.0.0-beta.7-mac-arm64.zip` / `dice-chaos-masters-1.0.0-beta.7-mac-x64.zip` *(Portable macOS bundles)*
+  - `dice-chaos-masters-1.0.0-beta.8-arm64.dmg` / `dice-chaos-masters-1.0.0-beta.8-x64.dmg` *(Disk image installers)*
+  - `dice-chaos-masters-1.0.0-beta.8-mac-arm64.zip` / `dice-chaos-masters-1.0.0-beta.8-mac-x64.zip` *(Portable macOS bundles)*
 - **Linux (x64):**
-  - `dice-chaos-masters-1.0.0-beta.7.AppImage` *(Portable AppImage with built-in GitHub auto-updates)* or `dice-chaos-masters_1.0.0-beta.7_amd64.deb`
+  - `dice-chaos-masters-1.0.0-beta.8.AppImage` *(Portable AppImage with built-in GitHub auto-updates)* or `dice-chaos-masters_1.0.0-beta.8_amd64.deb`
 
 > **Windows SmartScreen / macOS Gatekeeper Note:** Because Public Beta builds are not yet signed with a commercial EV certificate:
 > - **Windows:** If *"Windows protected your PC"* appears on first launch, click **More info** -> **Run anyway**.
@@ -97,10 +97,10 @@ Grab the latest **Public Beta (`v1.0.0-beta.7`)** installers or portable package
 - **1-Click Production Bundle:** Exports organized `Masters/`, `Blanks/`, `MoldFrame/`, and a generated `Caliper_Specs.md` manufacturing summary sheet, plus self-contained `.dcproj` studio project files.
 
 ### Parametric Push-Through Mold Frame Studio & 1:1 Tape Guide
-- **3 Parametric Housing Styles:** Build watertight *Round Push-Through Cylinder*, *Rounded Rectangle Slab*, and *Single-Die Mini-Mold Cup* housings with `Auto-Fit Set` + `Manual Size`, rendered and exported at true `1.00×` mm (independent of master resin shrinkage) oriented flat with keys down at `Z = 0` for support-free printing.
+- **3 Parametric Housing Styles & Fast-Print Outer Wall Profiles:** Build watertight *Round Push-Through Cylinder*, *Rounded Rectangle Slab*, and *Single-Die Mini-Mold Cup* housings with `Auto-Fit Set` + `Manual Size`, rendered and exported at true `1.00×` mm flat with keys down at `Z = 0` for support-free printing. Choose **`Flanged Slim`** (default: wide `4.5 mm` tape-seal base flange, `45°` inward chamfer, vertical `2.4 mm` pure-perimeter upper wall, and `45°` top stiffening collar—cutting ~35% filament/resin & FDM print time while keeping the inner push-through bore strictly `0°` vertical), **`Smooth Taper`**, or **`Straight Uniform`**, with live `cm³` / `g PLA` material estimates.
 - **Pro Cap-Mold SOP Default + 4 Presets:** Defaults to `Pro Cap-Mold SOP (Beveled Moat · Smooth Domes)` featuring a compact `45°` beveled perimeter lock-ring, smooth asymmetric multi-slice tapered domes (`90°` Twin / `208°` / `325°`), 4 radial resin-escape relief notches stopping safely inside the glass-smooth inner cylinder wall, and an outer `90°` visual master-key index rib—plus selectable `V2 Classic (Chevron · Square · Wing)`, `Tapered Dimples`, `4-Corner Keys`, and `None`.
-- **3-Stage 3D Pour Preview, Zero-Lag Tape Bed & Context Menus:** Inspect `1. Base Pour`, `2. Flip & Cap`, and `3. Print Bed`, arrange all 12 dice shapes seated flat on `Z = 0` (`Highest`, `Lowest`, `Flattest`, `Stand D2 Coins on Edge`) with smooth imperative GPU dragging, instant collision rings, `Auto-Pack`, and stationary right-click menus for Seated Dice, Mold Frame Housing, and Tape Bed.
-- **Outer-Wall Branding, Silicone Calculator & Pressure Pot Guard:** Emboss or deboss `.svg` emblems (`0`/`1`/`2`/`4` sides) and Set Name labels onto the cylindrical outer wall with outer pour-level witness bands, live displaced Base + Cap silicone (`mL` / `g` / `1:1` Part A+B) physics, and `2.5 gal` / `5 gal` / `Custom` Pressure Pot clearance checks.
+- **3-Stage 3D Pour Preview, Multi-Select Group Move & Context Menus:** Inspect `1. Base Pour`, `2. Flip & Cap`, and `3. Print Bed`; arrange all 12 dice shapes seated flat on `Z = 0` (`Highest`, `Lowest`, `Flattest`, `Stand D2 Coins on Edge`); multi-select via `Ctrl/Shift+Click`, `Box Select` marquee (`Shift+Drag`), `Ctrl+A`, or the left rail (`All`, `RPG`) while staying in Mold view; drag clusters smoothly on GPU with live per-die collision rings, atomic single-step undo, rigid centroid group rotation, `Auto-Pack`, and stationary right-click menus for Seated Dice / Groups, Mold Frame Housing, and Tape Bed.
+- **App Logo 4-Side Placement Compass, Silicone Calculator & Pressure Pot Guard:** Interactive top-down 4-side compass for the pre-unioned **Dice Chaos Masters App Logo** (`Front`/`Back`/`Left`/`Right`, `Below Pour` / `Center` / `Upper` vertical zones keeping pour witness rings cleanly off the logo, `±45°` rotation offset) paired with a Deboss/Emboss `DiceChaos.com/Masters` lower base-rim mark, optional Set Name labels, live displaced Base + Cap silicone (`mL` / `g` / `1:1` Part A+B) physics, and `2.5 gal` / `5 gal` / `Custom` Pressure Pot clearance checks.
 - **Standalone `Mold Frame Only` Export & 1:1 SVG Tape Placement Guide:** Export a bare `.STL`, `.3MF`, and true-millimeter printable `.svg` tape layout sheet (complete with a `50.00 mm` caliper scale verification bar) directly from **Export (`Ctrl+E`)**, or bundle into `MoldFrame/` alongside `Masters/`, `Blanks/`, and `Caliper_Specs.md`.
 
 ### Suite-Aligned Studio Ergonomics

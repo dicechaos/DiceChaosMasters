@@ -1,4 +1,4 @@
-## Dice Chaos Masters — Public Beta (`v1.0.0-beta.7`)
+## Dice Chaos Masters — Public Beta (`v1.0.0-beta.8`)
 
 Welcome to the latest **Public Beta** release of **Dice Chaos Masters** by **[Dice Chaos](https://dicechaos.com)**!
 
@@ -6,26 +6,25 @@ Welcome to the latest **Public Beta** release of **Dice Chaos Masters** by **[Di
 
 ---
 
-### What's New in `v1.0.0-beta.7`
-- **Parametric Push-Through Mold Frame Studio (`Mold` Tab & `5` Key):** Design watertight *Round Push-Through Cylinder*, *Rounded Rectangle Slab*, and *Single-Die Mini-Mold Cup* housings with `Auto-Fit Set` + `Manual Size`, oriented flat with keys down at `Z = 0` at true `1.00×` mm scale (independent of master resin shrinkage) for support-free printing.
-- **Pro Cap-Mold SOP Default + V2 Classic Preset:** Defaults to the tear-resistant `Pro Cap-Mold SOP` geometry (compact `45°` beveled lock-ring moat, smooth asymmetric multi-slice tapered domes at `90°`/`208°`/`325°`, 4 radial resin-escape relief notches stopping `0.8 mm` inside the smooth inner wall, and an outer `90°` master-key visual alignment index rib—saving ~37 mL / ~41 g silicone per mold compared to bulky channels), with 1-click switching to `V2 Classic (Chevron · Square · Wing)`, `Tapered Dimples`, `4-Corner Keys`, or `None`.
-- **3-Stage 3D Pour Preview, Zero-Lag Tape Bed & Mold Context Menus:** Switch between `1. Base Pour`, `2. Flip & Cap`, and `3. Print Bed` views; drag seated dice across the tape bed at silky 60–120 FPS via imperative Three.js GPU positioning with instant wall/die collision rings; and right-click any Seated Die, Mold Frame wall, or open Tape Bed for quick orientation, rotation, preset, housing, stage, and reset actions.
-- **Outer-Wall Branding, Silicone Physics & Pressure Pot Guard:** Emboss or deboss `.svg` emblems (`0`/`1`/`2`/`4` sides) and Set Name labels cleanly onto curved cylindrical walls with subtle outer pour-level witness bands (keeping the interior push-through wall glass-smooth), backed by live displaced Base + Cap silicone `mL` / `g` (`1:1` Part A+B) calculations and `2.5 gal` / `5 gal` / `Custom` Pressure Pot clearance checks.
-- **Standalone `Mold Frame Only` Export & 1:1 Printable Tape Guide (`.svg`):** Choose `Mold Frame Only` in **Export (`Ctrl+E`)** to download a bare `.STL` (without a `.zip` wrapper when only `.STL` is selected), `.3MF`, or true-millimeter `.svg` Tape Placement Guide complete with a `50.00 mm` caliper scale bar—or bundle them into `MoldFrame/` and `Caliper_Specs.md` alongside your dice masters.
+### What's New in `v1.0.0-beta.8`
+- **Fast-Print Outer Wall Profiles (`−35%` Material) & Live Print Estimate:** Added **`Flanged Slim (Fast Print · Strong)`** (default: wide `4.5 mm` tape-seal base flange, `45°` inward chamfer, vertical `2.4 mm` pure-perimeter upper wall eliminating slow FDM infill, and a `45°` top stiffening collar), **`Smooth Taper (Conical Draft)`**, and **`Straight Uniform Wall`**—keeping the inner push-through bore strictly `0°` vertical for effortless silicone release, with live estimated `cm³` / `g PLA` & `% saved` readouts in the Inspector, Export modal, and `Caliper_Specs.md`.
+- **Multi-Select, Marquee Box-Select & Rigid Group Move / Rotate in Mold View:** Multi-select dice on the 3D tape bed via **`Box Select` marquee** (`Shift + Drag` on empty tape), **`Ctrl/Shift + Click`**, **`Ctrl + A`**, or the left **Polyhedral Set** rail (`All`, `RPG`, `Multi`)—staying right inside Mold View—then drag whole clusters together at 60–120 FPS with live per-die collision rings, atomic single-step `Ctrl + Z` undo, rigid centroid group rotation (`−15°` / `+15°` / `+90°`), and a `Group (N Dice)` right-click context menu.
+- **Dice Chaos Masters App Logo, Interactive 4-Side Placement Compass & `DiceChaos.com/Masters` Mark:** Replaced the generic mold wall icon with a crisp pre-unioned monochrome CAD rendering of the **Dice Chaos Masters App Logo**, controlled via a new top-down **4-Side Placement Compass** (`Back`/`Left`/`Right`/`Front` + quick presets + `Below Pour` / `Center` / `Upper` vertical zones keeping horizontal witness rings cleanly off the logo + `±45°` rotation offset), paired with a hardcoded **`DiceChaos.com/Masters`** lower front base-rim mark (`Deboss` or `Emboss`).
+- **Right-Click Cascading Submenu Hover Fix:** Fixed an issue where mousing over options inside any open right-click context submenu (`Wall Profile`, `Frame Style`, `Registration Preset`, `High-Face Emblem`, `Assign Project SVG Emblem`, etc.) immediately closed the submenu; added submenu self-close protection, border hover capture, and improved diagonal safe-triangle tracking.
 
 ---
 
 ### Downloads
 - **Windows (x64):**
-  - **[dice-chaos-masters-1.0.0-beta.7-setup.exe](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.7/dice-chaos-masters-1.0.0-beta.7-setup.exe)** *(One-click installer with built-in GitHub auto-updates — Recommended)*
-  - **[dice-chaos-masters-1.0.0-beta.7-win-x64-portable.zip](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.7/dice-chaos-masters-1.0.0-beta.7-win-x64-portable.zip)** *(Portable zip — extract anywhere and run `DiceChaosMasters.exe`)*
+  - **[dice-chaos-masters-1.0.0-beta.8-setup.exe](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.8/dice-chaos-masters-1.0.0-beta.8-setup.exe)** *(One-click installer with built-in GitHub auto-updates — Recommended)*
+  - **[dice-chaos-masters-1.0.0-beta.8-win-x64-portable.zip](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.8/dice-chaos-masters-1.0.0-beta.8-win-x64-portable.zip)** *(Portable zip — extract anywhere and run `DiceChaosMasters.exe`)*
 - **macOS (Apple Silicon & Intel):**
-  - **[dice-chaos-masters-1.0.0-beta.7-arm64.dmg](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.7/dice-chaos-masters-1.0.0-beta.7-arm64.dmg)** *(Apple Silicon disk image installer)*
-  - **[dice-chaos-masters-1.0.0-beta.7-x64.dmg](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.7/dice-chaos-masters-1.0.0-beta.7-x64.dmg)** *(Intel disk image installer)*
-  - **[dice-chaos-masters-1.0.0-beta.7-mac-arm64.zip](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.7/dice-chaos-masters-1.0.0-beta.7-mac-arm64.zip)** / **[dice-chaos-masters-1.0.0-beta.7-mac-x64.zip](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.7/dice-chaos-masters-1.0.0-beta.7-mac-x64.zip)**
+  - **[dice-chaos-masters-1.0.0-beta.8-arm64.dmg](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.8/dice-chaos-masters-1.0.0-beta.8-arm64.dmg)** *(Apple Silicon disk image installer)*
+  - **[dice-chaos-masters-1.0.0-beta.8-x64.dmg](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.8/dice-chaos-masters-1.0.0-beta.8-x64.dmg)** *(Intel disk image installer)*
+  - **[dice-chaos-masters-1.0.0-beta.8-mac-arm64.zip](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.8/dice-chaos-masters-1.0.0-beta.8-mac-arm64.zip)** / **[dice-chaos-masters-1.0.0-beta.8-mac-x64.zip](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.8/dice-chaos-masters-1.0.0-beta.8-mac-x64.zip)**
 - **Linux (x64):**
-  - **[dice-chaos-masters-1.0.0-beta.7.AppImage](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.7/dice-chaos-masters-1.0.0-beta.7.AppImage)** *(Portable AppImage with built-in GitHub auto-updates)*
-  - **[dice-chaos-masters_1.0.0-beta.7_amd64.deb](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.7/dice-chaos-masters_1.0.0-beta.7_amd64.deb)** *(Debian / Ubuntu `.deb` package)*
+  - **[dice-chaos-masters-1.0.0-beta.8.AppImage](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.8/dice-chaos-masters-1.0.0-beta.8.AppImage)** *(Portable AppImage with built-in GitHub auto-updates)*
+  - **[dice-chaos-masters_1.0.0-beta.8_amd64.deb](https://github.com/dicechaos/DiceChaosMasters/releases/download/v1.0.0-beta.8/dice-chaos-masters_1.0.0-beta.8_amd64.deb)** *(Debian / Ubuntu `.deb` package)*
 - **SHA-256 Checksums:** Per-platform checksum manifests (`SHA256SUMS-Windows.txt`, `SHA256SUMS-macOS.txt`, `SHA256SUMS-Linux.txt`) generated directly from the release binaries are attached to this release.
 
 > **OS Gatekeeper / SmartScreen Note:** Because Public Beta builds are not yet signed with commercial code-signing certificates:

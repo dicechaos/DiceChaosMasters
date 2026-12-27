@@ -11,11 +11,12 @@ import { useThree, type ThreeEvent } from '@react-three/fiber';
 import type { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { computeCreaseNormalsBuffer } from '../engine/meshNormals';
-import { evaluateDraggedDieStatus } from '../engine/mold/moldLayout';
+import { evaluateDraggedDiceStatuses } from '../engine/mold/moldLayout';
 import type {
   GeneratedDieResult,
   GeneratedMoldFrameResult,
   MeshBufferData,
+  MoldDiePlacementOverride,
   MoldFrameConfig,
   MoldLayoutSolution,
   MoldPreviewStage,
@@ -265,14 +266,20 @@ interface MoldViewportSceneProps {
   stage: MoldPreviewStage;
   showDice: boolean;
   showSilicone: boolean;
-  selectedDieId: string | null;
+  selectedDieIds: string[];
+  multiSelectMode: boolean;
+  boxSelectMode: boolean;
   trayResults: Partial<Record<string, GeneratedDieResult>>;
   resinColor: string;
   resinRoughness: number;
   resinMetalness: number;
   controlsRef: React.RefObject<ComponentRef<typeof OrbitControls> | null>;
-  onSelectDie: (dieId: string | null) => void;
-  onMoveDie: (dieId: string, xMm: number, yMm: number, rotationDeg: number, commit: boolean) => void;
+  onSelectDice: (dieIds: string[]) => void;
+  onMoveDice: (updates: Record<string, MoldDiePlacementOverride>, commit: boolean) => void;
+  onMarqueeRectChange?: (
+    rect: { left: number; top: number; width: number; height: number } | null,
+  ) => void;
+  onExitBoxSelectMode?: () => void;
   onContextMenuDie?: (dieId: string, clientX: number, clientY: number) => void;
   onContextMenuFrame?: (clientX: number, clientY: number) => void;
   onContextMenuBed?: (clientX: number, clientY: number) => void;
@@ -285,14 +292,18 @@ export function MoldViewportScene({
   stage,
   showDice,
   showSilicone,
-  selectedDieId,
+  selectedDieIds,
+  multiSelectMode,
+  boxSelectMode,
   trayResults,
   resinColor,
   resinRoughness,
   resinMetalness,
   controlsRef,
-  onSelectDie,
-  onMoveDie,
+  onSelectDice,
+  onMoveDice,
+  onMarqueeRectChange,
+  onExitBoxSelectMode,
   onContextMenuDie,
   onContextMenuFrame,
   onContextMenuBed,
@@ -300,7 +311,7 @@ export function MoldViewportScene({
   const { camera, gl } = useThree();
   const frameGeo = useMeshBufferGeometry(moldResult?.frameMesh ?? null);
 
-  // Imperative Three.js group refs so dragging moves the die directly on the GPU with ZERO React re-renders!
+  // Imperative Three.js group refs so dragging moves 1 or N dice directly on the GPU with ZERO React re-renders!
   const dieGroupRefs = useRef<Map<string, THREE.Group>>(new Map());
   const stageRef = useRef(stage);
   stageRef.current = stage;
@@ -308,23 +319,46 @@ export function MoldViewportScene({
   layoutRef.current = layout;
   const moldConfigRef = useRef(moldConfig);
   moldConfigRef.current = moldConfig;
+  const selectedDieIdsRef = useRef(selectedDieIds);
+  selectedDieIdsRef.current = selectedDieIds;
+  const multiSelectModeRef = useRef(multiSelectMode);
+  multiSelectModeRef.current = multiSelectMode;
+  const boxSelectModeRef = useRef(boxSelectMode);
+  boxSelectModeRef.current = boxSelectMode;
 
-  const [liveDragStatus, setLiveDragStatus] = useState<{
-    dieId: string;
-    status: PlacedMoldDie['status'];
-  } | null>(null);
+  const selectedSet = useMemo(() => new Set(selectedDieIds), [selectedDieIds]);
+
+  const [liveDragStatuses, setLiveDragStatuses] = useState<Record<
+    string,
+    PlacedMoldDie['status']
+  > | null>(null);
 
   const dragStateRef = useRef<{
-    dieId: string;
-    offsetX: number;
-    offsetY: number;
-    rotationDeg: number;
-    lastX: number;
-    lastY: number;
-    lastStatus: PlacedMoldDie['status'];
+    anchorHitX: number;
+    anchorHitY: number;
+    collapseToSingleOnClick: string | null;
+    items: Array<{
+      dieId: string;
+      startX: number;
+      startY: number;
+      rotationDeg: number;
+      lastX: number;
+      lastY: number;
+    }>;
+    lastStatuses: Record<string, PlacedMoldDie['status']>;
     moved: boolean;
     rafId: number | null;
   } | null>(null);
+
+  const marqueeRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    lastClientX: number;
+    lastClientY: number;
+    additive: boolean;
+    fromBoxSelectMode: boolean;
+  } | null>(null);
+
   const suppressTapeClickUntilRef = useRef(0);
 
   const registerGroupRef = useCallback((dieId: string, group: THREE.Group | null) => {
@@ -424,12 +458,13 @@ export function MoldViewportScene({
   useEffect(() => () => baseSiliconeGeo.dispose(), [baseSiliconeGeo]);
   useEffect(() => () => capSiliconeGeo.dispose(), [capSiliconeGeo]);
 
-  // Global imperative pointer drag on horizontal Y = 0 tape plane (zero store churn while dragging!)
+  // Global imperative pointer drag (single or multi-die group) + screen-space marquee box selection
   useEffect(() => {
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
     const hit = new THREE.Vector3();
+    const projVec = new THREE.Vector3();
 
     const projectToCadXY = (clientX: number, clientY: number): [number, number] | null => {
       const rect = gl.domElement.getBoundingClientRect();
@@ -442,69 +477,204 @@ export function MoldViewportScene({
       return [hit.x, -hit.z];
     };
 
+    const statusesEqual = (
+      a: Record<string, PlacedMoldDie['status']>,
+      b: Record<string, PlacedMoldDie['status']>,
+    ): boolean => {
+      const keysA = Object.keys(a);
+      const keysB = Object.keys(b);
+      if (keysA.length !== keysB.length) return false;
+      for (const k of keysA) {
+        if (a[k] !== b[k]) return false;
+      }
+      return true;
+    };
+
+    const updateMarqueeVisual = (
+      startX: number,
+      startY: number,
+      curX: number,
+      curY: number,
+    ) => {
+      if (!onMarqueeRectChange) return;
+      const rect = gl.domElement.getBoundingClientRect();
+      const x0 = Math.max(0, Math.min(startX, curX) - rect.left);
+      const y0 = Math.max(0, Math.min(startY, curY) - rect.top);
+      const x1 = Math.min(rect.width, Math.max(startX, curX) - rect.left);
+      const y1 = Math.min(rect.height, Math.max(startY, curY) - rect.top);
+      onMarqueeRectChange({
+        left: x0,
+        top: y0,
+        width: Math.max(0, x1 - x0),
+        height: Math.max(0, y1 - y0),
+      });
+    };
+
+    const onCanvasPointerDown = (ev: PointerEvent) => {
+      if (ev.button !== 0 || stageRef.current !== 'base_pour') return;
+      if (!boxSelectModeRef.current) return;
+      marqueeRef.current = {
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        lastClientX: ev.clientX,
+        lastClientY: ev.clientY,
+        additive: ev.shiftKey || ev.ctrlKey || ev.metaKey,
+        fromBoxSelectMode: true,
+      };
+      if (controlsRef.current) {
+        controlsRef.current.enabled = false;
+      }
+      updateMarqueeVisual(ev.clientX, ev.clientY, ev.clientX, ev.clientY);
+    };
+
     const onPointerMove = (ev: PointerEvent) => {
+      const mq = marqueeRef.current;
+      if (mq) {
+        mq.lastClientX = ev.clientX;
+        mq.lastClientY = ev.clientY;
+        updateMarqueeVisual(mq.startClientX, mq.startClientY, ev.clientX, ev.clientY);
+        return;
+      }
+
       const ds = dragStateRef.current;
       if (!ds) return;
       const cad = projectToCadXY(ev.clientX, ev.clientY);
       if (!cad) return;
-      const nx = cad[0] - ds.offsetX;
-      const ny = cad[1] - ds.offsetY;
-      ds.lastX = nx;
-      ds.lastY = ny;
-      ds.moved = true;
-
-      // Move the dragged die directly on the Three.js scene graph (0 React re-renders!)
-      const group = dieGroupRefs.current.get(ds.dieId);
-      if (group) {
-        group.position.set(nx, ny, 0);
+      const dx = cad[0] - ds.anchorHitX;
+      const dy = cad[1] - ds.anchorHitY;
+      if (!ds.moved && Math.hypot(dx, dy) > 0.25) {
+        ds.moved = true;
       }
 
-      // Evaluate live clearance at most once per animation frame, re-rendering ONLY if status flips!
+      // Move every selected die directly on the Three.js scene graph (0 React re-renders!)
+      for (const item of ds.items) {
+        item.lastX = item.startX + dx;
+        item.lastY = item.startY + dy;
+        const group = dieGroupRefs.current.get(item.dieId);
+        if (group) {
+          group.position.set(item.lastX, item.lastY, 0);
+        }
+      }
+
+      // Evaluate live group clearance at most once per animation frame, re-rendering ONLY if any status flips!
       if (ds.rafId === null) {
         ds.rafId = requestAnimationFrame(() => {
           const cur = dragStateRef.current;
           if (!cur) return;
           cur.rafId = null;
-          const nextStatus = evaluateDraggedDieStatus(
-            cur.dieId,
-            cur.lastX,
-            cur.lastY,
-            cur.rotationDeg,
+          const nextStatuses = evaluateDraggedDiceStatuses(
+            cur.items.map((it) => ({
+              dieId: it.dieId,
+              xMm: it.lastX,
+              yMm: it.lastY,
+              rotationDeg: it.rotationDeg,
+            })),
             layoutRef.current,
             moldConfigRef.current,
           );
-          if (nextStatus !== cur.lastStatus) {
-            cur.lastStatus = nextStatus;
-            setLiveDragStatus({ dieId: cur.dieId, status: nextStatus });
+          if (!statusesEqual(nextStatuses, cur.lastStatuses)) {
+            cur.lastStatuses = nextStatuses;
+            setLiveDragStatuses(nextStatuses);
           }
         });
       }
     };
 
-    const finishDrag = () => {
+    const finishInteraction = () => {
+      const mq = marqueeRef.current;
+      if (mq) {
+        marqueeRef.current = null;
+        onMarqueeRectChange?.(null);
+        if (controlsRef.current) {
+          controlsRef.current.enabled = true;
+        }
+        const dragDist = Math.hypot(
+          mq.lastClientX - mq.startClientX,
+          mq.lastClientY - mq.startClientY,
+        );
+        if (dragDist >= 5) {
+          const rect = gl.domElement.getBoundingClientRect();
+          const minX = Math.min(mq.startClientX, mq.lastClientX);
+          const maxX = Math.max(mq.startClientX, mq.lastClientX);
+          const minY = Math.min(mq.startClientY, mq.lastClientY);
+          const maxY = Math.max(mq.startClientY, mq.lastClientY);
+
+          const hits: string[] = [];
+          for (const d of layoutRef.current.placedDice) {
+            const samplePts: Array<[number, number, number]> = [
+              [d.xMm, d.seatedHeightMm * 0.45, -d.yMm],
+              ...d.worldHull2D.map(([vx, vy]) => [vx, 0, -vy] as [number, number, number]),
+            ];
+            let inside = false;
+            for (const [wx, wy, wz] of samplePts) {
+              projVec.set(wx, wy, wz).project(camera);
+              if (projVec.z > 1) continue;
+              const sx = rect.left + (projVec.x * 0.5 + 0.5) * rect.width;
+              const sy = rect.top + (-projVec.y * 0.5 + 0.5) * rect.height;
+              if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+                inside = true;
+                break;
+              }
+            }
+            if (inside) hits.push(d.dieId);
+          }
+
+          suppressTapeClickUntilRef.current = performance.now() + 250;
+          if (mq.additive) {
+            const merged = [...selectedDieIdsRef.current];
+            for (const id of hits) {
+              if (!merged.includes(id)) merged.push(id);
+            }
+            onSelectDice(merged);
+          } else {
+            onSelectDice(hits);
+          }
+          if (mq.fromBoxSelectMode) {
+            onExitBoxSelectMode?.();
+          }
+        } else if (mq.fromBoxSelectMode) {
+          onExitBoxSelectMode?.();
+        }
+        return;
+      }
+
       const ds = dragStateRef.current;
       if (!ds) return;
       if (ds.rafId !== null) {
         cancelAnimationFrame(ds.rafId);
       }
       dragStateRef.current = null;
-      setLiveDragStatus(null);
+      setLiveDragStatuses(null);
       if (controlsRef.current) {
         controlsRef.current.enabled = true;
       }
       if (ds.moved) {
         suppressTapeClickUntilRef.current = performance.now() + 250;
-        onMoveDie(ds.dieId, ds.lastX, ds.lastY, ds.rotationDeg, true);
+        const updates: Record<string, MoldDiePlacementOverride> = {};
+        for (const it of ds.items) {
+          updates[it.dieId] = {
+            xMm: it.lastX,
+            yMm: it.lastY,
+            rotationDeg: it.rotationDeg,
+          };
+        }
+        onMoveDice(updates, true);
+      } else if (ds.collapseToSingleOnClick) {
+        suppressTapeClickUntilRef.current = performance.now() + 250;
+        onSelectDice([ds.collapseToSingleOnClick]);
       }
     };
 
+    const domEl = gl.domElement;
+    domEl.addEventListener('pointerdown', onCanvasPointerDown, true);
     window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', finishDrag);
-    window.addEventListener('pointercancel', finishDrag);
+    window.addEventListener('pointerup', finishInteraction);
+    window.addEventListener('pointercancel', finishInteraction);
     return () => {
+      domEl.removeEventListener('pointerdown', onCanvasPointerDown, true);
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', finishDrag);
-      window.removeEventListener('pointercancel', finishDrag);
+      window.removeEventListener('pointerup', finishInteraction);
+      window.removeEventListener('pointercancel', finishInteraction);
       if (dragStateRef.current) {
         if (dragStateRef.current.rafId !== null) {
           cancelAnimationFrame(dragStateRef.current.rafId);
@@ -514,23 +684,80 @@ export function MoldViewportScene({
         }
         dragStateRef.current = null;
       }
+      if (marqueeRef.current) {
+        marqueeRef.current = null;
+        onMarqueeRectChange?.(null);
+        if (controlsRef.current) {
+          controlsRef.current.enabled = true;
+        }
+      }
     };
-  }, [camera, gl, controlsRef, onMoveDie]);
+  }, [camera, gl, controlsRef, onMoveDice, onSelectDice, onMarqueeRectChange, onExitBoxSelectMode]);
 
   const handleStartDrag = useCallback(
     (die: PlacedMoldDie, e: ThreeEvent<PointerEvent>) => {
-      if (e.button !== 0 || stageRef.current !== 'base_pour') return;
-      onSelectDie(die.dieId);
-      const hitX = e.point.x;
-      const hitY = -e.point.z;
+      if (e.button !== 0 || stageRef.current !== 'base_pour' || boxSelectModeRef.current) return;
+      const curSelected = selectedDieIdsRef.current;
+      const isToggleMod =
+        e.nativeEvent.ctrlKey ||
+        e.nativeEvent.metaKey ||
+        e.nativeEvent.shiftKey ||
+        multiSelectModeRef.current;
+
+      let dragIds: string[];
+      let collapseToSingleOnClick: string | null = null;
+
+      if (isToggleMod) {
+        if (curSelected.includes(die.dieId)) {
+          const next = curSelected.filter((id) => id !== die.dieId);
+          suppressTapeClickUntilRef.current = performance.now() + 250;
+          onSelectDice(next);
+          return;
+        }
+        dragIds = [...curSelected, die.dieId];
+        onSelectDice(dragIds);
+      } else if (curSelected.includes(die.dieId)) {
+        dragIds = [...curSelected];
+        if (curSelected.length > 1) {
+          collapseToSingleOnClick = die.dieId;
+        }
+      } else {
+        dragIds = [die.dieId];
+        onSelectDice(dragIds);
+      }
+
+      const placedById = new Map<string, PlacedMoldDie>();
+      for (const p of layoutRef.current.placedDice) placedById.set(p.dieId, p);
+      const items: Array<{
+        dieId: string;
+        startX: number;
+        startY: number;
+        rotationDeg: number;
+        lastX: number;
+        lastY: number;
+      }> = [];
+      const initialStatuses: Record<string, PlacedMoldDie['status']> = {};
+      for (const id of dragIds) {
+        const p = placedById.get(id);
+        if (!p) continue;
+        items.push({
+          dieId: p.dieId,
+          startX: p.xMm,
+          startY: p.yMm,
+          rotationDeg: p.rotationDeg,
+          lastX: p.xMm,
+          lastY: p.yMm,
+        });
+        initialStatuses[p.dieId] = p.status;
+      }
+      if (items.length === 0) return;
+
       dragStateRef.current = {
-        dieId: die.dieId,
-        offsetX: hitX - die.xMm,
-        offsetY: hitY - die.yMm,
-        rotationDeg: die.rotationDeg,
-        lastX: die.xMm,
-        lastY: die.yMm,
-        lastStatus: die.status,
+        anchorHitX: e.point.x,
+        anchorHitY: -e.point.z,
+        collapseToSingleOnClick,
+        items,
+        lastStatuses: initialStatuses,
         moved: false,
         rafId: null,
       };
@@ -538,7 +765,36 @@ export function MoldViewportScene({
         controlsRef.current.enabled = false;
       }
     },
-    [onSelectDie, controlsRef],
+    [onSelectDice, controlsRef],
+  );
+
+  const handleTapePointerDown = useCallback(
+    (e: ThreeEvent<PointerEvent>) => {
+      if (e.button !== 0 || stageRef.current !== 'base_pour') return;
+      if (boxSelectModeRef.current || !e.nativeEvent.shiftKey) return;
+      e.stopPropagation();
+      marqueeRef.current = {
+        startClientX: e.nativeEvent.clientX,
+        startClientY: e.nativeEvent.clientY,
+        lastClientX: e.nativeEvent.clientX,
+        lastClientY: e.nativeEvent.clientY,
+        additive: true,
+        fromBoxSelectMode: false,
+      };
+      if (controlsRef.current) {
+        controlsRef.current.enabled = false;
+      }
+      if (onMarqueeRectChange) {
+        const rect = gl.domElement.getBoundingClientRect();
+        onMarqueeRectChange({
+          left: Math.max(0, e.nativeEvent.clientX - rect.left),
+          top: Math.max(0, e.nativeEvent.clientY - rect.top),
+          width: 0,
+          height: 0,
+        });
+      }
+    },
+    [controlsRef, gl, onMarqueeRectChange],
   );
 
   return (
@@ -549,9 +805,10 @@ export function MoldViewportScene({
           geometry={tapeGeo}
           position={[0, 0, -0.2]}
           receiveShadow
+          onPointerDown={handleTapePointerDown}
           onClick={() => {
             if (performance.now() < suppressTapeClickUntilRef.current) return;
-            onSelectDie(null);
+            onSelectDice([]);
           }}
           onContextMenu={
             onContextMenuBed
@@ -610,16 +867,12 @@ export function MoldViewportScene({
             <PlacedDieMesh
               key={die.dieId}
               die={die}
-              statusOverride={
-                liveDragStatus && liveDragStatus.dieId === die.dieId
-                  ? liveDragStatus.status
-                  : undefined
-              }
+              statusOverride={liveDragStatuses ? liveDragStatuses[die.dieId] : undefined}
               cachedResult={trayResults[die.dieId]}
               resinColor={resinColor}
               resinRoughness={resinRoughness}
               resinMetalness={resinMetalness}
-              isSelected={selectedDieId === die.dieId}
+              isSelected={selectedSet.has(die.dieId)}
               interactive
               registerGroupRef={registerGroupRef}
               onStartDrag={handleStartDrag}

@@ -130,7 +130,11 @@ export function App() {
         }
         if (key === 'a' && !inEditable) {
           event.preventDefault();
-          state.selectDiceGroup('all');
+          if (state.project.viewportMode === 'mold') {
+            state.selectAllMoldDice();
+          } else {
+            state.selectDiceGroup('all');
+          }
           return;
         }
         if (key === 'd' && !inEditable) {
@@ -153,6 +157,15 @@ export function App() {
         if (state.tourOpen) {
           event.preventDefault();
           state.closeTour();
+          return;
+        }
+        if (
+          !inEditable &&
+          state.project.viewportMode === 'mold' &&
+          state.moldSelectedDieIds.length > 0
+        ) {
+          event.preventDefault();
+          state.setMoldSelectedDieIds([]);
           return;
         }
         if (!inEditable && state.project.selectedDice.length > 1) {

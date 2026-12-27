@@ -132,9 +132,65 @@ export async function unpackProjectArchive(bytes: Uint8Array): Promise<DiceProje
       }
     }
   }
+  const rawProfile = rawMold?.wallProfile;
+  const validWallProfile =
+    rawProfile === 'flanged_slim' || rawProfile === 'smooth_taper' || rawProfile === 'straight'
+      ? rawProfile
+      : defaultMold.wallProfile;
+  const rawSlimWall = rawMold?.slimUpperWallMm;
+  const validSlimWall =
+    typeof rawSlimWall === 'number' && Number.isFinite(rawSlimWall)
+      ? Math.max(1.6, Math.min(6.0, rawSlimWall))
+      : defaultMold.slimUpperWallMm;
+
+  const rawBrandStyle = rawMold?.brandMarkStyle;
+  const validBrandStyle =
+    rawBrandStyle === 'emboss' || rawBrandStyle === 'deboss'
+      ? rawBrandStyle
+      : defaultMold.brandMarkStyle;
+
+  const VALID_SIDES = new Set(['front', 'back', 'left', 'right']);
+  let validOuterSides: DiceProjectState['moldFrame']['outerSvgSides'];
+  if (Array.isArray(rawMold?.outerSvgSides)) {
+    const deduped: DiceProjectState['moldFrame']['outerSvgSides'] = [];
+    for (const s of rawMold.outerSvgSides) {
+      if (typeof s === 'string' && VALID_SIDES.has(s) && !deduped.includes(s as 'front')) {
+        deduped.push(s as 'front' | 'back' | 'left' | 'right');
+      }
+    }
+    validOuterSides = deduped.length > 0 ? deduped : ['front'];
+  } else if (typeof rawMold?.outerSvgCount === 'number') {
+    validOuterSides =
+      rawMold.outerSvgCount === 1
+        ? ['back']
+        : rawMold.outerSvgCount === 2
+          ? ['left', 'right']
+          : ['front', 'back', 'left', 'right'];
+  } else {
+    validOuterSides = [...defaultMold.outerSvgSides];
+  }
+
+  const rawVAlign = rawMold?.outerSvgVerticalAlign;
+  const validVAlign =
+    rawVAlign === 'below_pour' || rawVAlign === 'center' || rawVAlign === 'upper'
+      ? rawVAlign
+      : defaultMold.outerSvgVerticalAlign;
+  const rawAngleOff = rawMold?.outerSvgAngleOffsetDeg;
+  const validAngleOff =
+    typeof rawAngleOff === 'number' && Number.isFinite(rawAngleOff)
+      ? Math.max(-45, Math.min(45, rawAngleOff))
+      : defaultMold.outerSvgAngleOffsetDeg;
+
   parsed.moldFrame = {
     ...defaultMold,
     ...(rawMold ?? {}),
+    enableOuterSvg: true,
+    wallProfile: validWallProfile,
+    slimUpperWallMm: validSlimWall,
+    brandMarkStyle: validBrandStyle,
+    outerSvgSides: validOuterSides,
+    outerSvgVerticalAlign: validVAlign,
+    outerSvgAngleOffsetDeg: validAngleOff,
     diePlacements: validPlacements,
   };
   return parsed;

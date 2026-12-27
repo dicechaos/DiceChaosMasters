@@ -7,13 +7,22 @@ import type {
   MoldFrameConfig,
   MoldKeyFootprint,
   MoldLayoutSolution,
+  MoldLogoSide,
   Vec2,
 } from '../../types/dice';
+import { getDiceChaosAppLogoPolygons } from '../assets/diceChaosAppLogo';
+import { getDiceChaosWatermarkPolygons } from '../assets/diceChaosWatermark';
 import { manifoldToMeshBufferData } from '../generator';
 import { getManifold } from '../manifoldInstance';
 import { textToPolygonsMm } from '../typography/glyphBuilder';
-import { parseSvgToNormalizedPolygons } from '../typography/svgParser';
-import { ensureCCW, solveMoldLayout } from './moldLayout';
+import {
+  computeOuterWallProfile,
+  ensureCCW,
+  sampleOuterWallAtZ,
+  solveMoldLayout,
+  type OuterWallKnot,
+  type OuterWallProfileSpec,
+} from './moldLayout';
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -54,19 +63,73 @@ function getWitnessRingHeights(layout: MoldLayoutSolution, config: MoldFrameConf
   return candidates.sort((a, b) => a - b);
 }
 
+function buildOuterKnotsWithWitnessBands(
+  baseKnots: readonly OuterWallKnot[],
+  witnessZs: readonly number[],
+  H: number,
+): OuterWallKnot[] {
+  const bandHalfH = 0.65;
+  const bandRelief = 0.55;
+  const validWitness: number[] = [];
+  for (const wz of witnessZs) {
+    if (wz < 4 || wz > H - 4) continue;
+    if (validWitness.some((prev) => Math.abs(prev - wz) < 1.8)) continue;
+    validWitness.push(wz);
+  }
+
+  const raw: Array<{ z: number; wallMm: number; isWitness: boolean }> = [];
+  for (const k of baseKnots) {
+    const isEndpoint = k.z <= 0.01 || k.z >= H - 0.01;
+    if (
+      !isEndpoint &&
+      validWitness.some((wz) => Math.abs(k.z - wz) < bandHalfH + 0.08)
+    ) {
+      continue;
+    }
+    raw.push({ z: k.z, wallMm: k.wallMm, isWitness: false });
+  }
+
+  for (const wz of validWitness) {
+    const zLo = Math.max(0.1, wz - bandHalfH);
+    const zHi = Math.min(H - 0.1, wz + bandHalfH);
+    raw.push({ z: zLo, wallMm: sampleOuterWallAtZ(zLo, baseKnots), isWitness: true });
+    raw.push({ z: wz, wallMm: sampleOuterWallAtZ(wz, baseKnots) + bandRelief, isWitness: true });
+    raw.push({ z: zHi, wallMm: sampleOuterWallAtZ(zHi, baseKnots), isWitness: true });
+  }
+
+  raw.sort((a, b) => a.z - b.z);
+  const merged: OuterWallKnot[] = [];
+  for (const pt of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && Math.abs(pt.z - prev.z) < 0.04) {
+      if (pt.isWitness) {
+        prev.wallMm = Math.max(prev.wallMm, pt.wallMm);
+      }
+      continue;
+    }
+    merged.push({ z: pt.z, wallMm: pt.wallMm });
+  }
+  if (merged.length > 0) {
+    merged[0].z = 0;
+    merged[merged.length - 1].z = H;
+  }
+  return merged;
+}
+
 /**
  * Builds a single-revolution watertight round push-through mold housing
- * with optional 360° rounded/beveled lock-ring (<=45° print-safe taper)
- * and optional subtle outer pour-level witness bands (keeping inner wall 100% smooth).
+ * with strictly vertical 0° inner bore, optional 360° rounded/beveled lock-ring,
+ * selectable outer wall profile (flanged_slim / smooth_taper / straight),
+ * and subtle outer pour-level witness bands.
  */
 function buildRoundShell(
   wasm: ManifoldToplevel,
   tracker: WasmTracker,
   layout: MoldLayoutSolution,
   config: MoldFrameConfig,
+  wallSpec: OuterWallProfileSpec,
   detail: MeshDetailLevel,
 ): Manifold {
-  const outerR = layout.outerDiameterMm * 0.5;
   const innerR = layout.innerDiameterMm * 0.5;
   const H = layout.totalHeightMm;
   const segs = detail === 'preview' ? 64 : 128;
@@ -82,22 +145,14 @@ function buildRoundShell(
 
   const bottomInnerR = ringEnabled ? innerR - ringW * 0.6 : innerR;
   const witnessZs = getWitnessRingHeights(layout, config);
+  const outerKnots = buildOuterKnotsWithWitnessBands(wallSpec.knots, witnessZs, H);
 
   // Build CCW closed meridian profile in (r, z) half-plane (r > 0)
   const profile: Vec2[] = [];
   profile.push([bottomInnerR, 0]);
-  profile.push([outerR, 0]);
-
-  // Outer wall with optional 45°-flanked witness bands (0.55 mm proud)
-  for (const wz of witnessZs) {
-    const bandHalfH = 0.65;
-    const bandRelief = 0.55;
-    profile.push([outerR, wz - bandHalfH]);
-    profile.push([outerR + bandRelief, wz]);
-    profile.push([outerR, wz + bandHalfH]);
+  for (const knot of outerKnots) {
+    profile.push([innerR + knot.wallMm, knot.z]);
   }
-
-  profile.push([outerR, H]);
   profile.push([innerR, H]);
 
   // Glass-smooth vertical inner wall down to lock-ring top
@@ -145,13 +200,16 @@ function makeRoundedRectCS(
 
 /**
  * Builds a watertight Rounded Rectangle push-through mold housing with
- * beveled inner perimeter lock-ring and outer pour-level witness bands.
+ * strictly vertical inner cavity, selectable outer wall profile
+ * (flanged_slim / smooth_taper / straight), beveled inner perimeter lock-ring,
+ * and integrated outer pour-level witness bands.
  */
 function buildRoundedRectShell(
   wasm: ManifoldToplevel,
   tracker: WasmTracker,
   layout: MoldLayoutSolution,
   config: MoldFrameConfig,
+  wallSpec: OuterWallProfileSpec,
   detail: MeshDetailLevel,
 ): Manifold {
   const segs = detail === 'preview' ? 20 : 40;
@@ -159,14 +217,48 @@ function buildRoundedRectShell(
   const outerD = layout.outerDepthMm;
   const innerW = layout.innerWidthMm;
   const innerD = layout.innerDepthMm;
-  const outerR = layout.cornerRadiusMm;
-  const innerR = Math.max(1.5, outerR - layout.wallThicknessMm);
+  const innerR = Math.max(1.5, layout.cornerRadiusMm - layout.wallThicknessMm);
+  const outerR = clamp(innerR + layout.wallThicknessMm, 0.5, Math.min(outerW, outerD) * 0.48);
   const H = layout.totalHeightMm;
+
+  const witnessZs = getWitnessRingHeights(layout, config);
+  const outerKnots = buildOuterKnotsWithWitnessBands(wallSpec.knots, witnessZs, H);
+  const K = Math.max(1, outerKnots.length - 1);
 
   const outerCS = makeRoundedRectCS(wasm, tracker, outerW, outerD, outerR, segs);
   const innerCS = makeRoundedRectCS(wasm, tracker, innerW, innerD, innerR, segs);
-  const wallCS = tracker.track(outerCS.subtract(innerCS));
-  const parts: Manifold[] = [tracker.track(wallCS.extrude(H))];
+
+  const coreHalfW = Math.max(0, outerW * 0.5 - outerR);
+  const coreHalfD = Math.max(0, outerD * 0.5 - outerR);
+  const rawOuterSolid = tracker.track(outerCS.extrude(K, K));
+  const warpedOuter = tracker.track(
+    rawOuterSolid.warpBatch((verts, count) => {
+      for (let i = 0; i < count * 3; i += 3) {
+        const x = verts[i];
+        const y = verts[i + 1];
+        const k = clamp(Math.round(verts[i + 2]), 0, K);
+        const knot = outerKnots[k];
+        const inset = layout.wallThicknessMm - knot.wallMm;
+        const px = clamp(x, -coreHalfW, coreHalfW);
+        const py = clamp(y, -coreHalfD, coreHalfD);
+        const dx = x - px;
+        const dy = y - py;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 1e-4) {
+          const newDist = Math.max(0.25, dist - inset);
+          const scale = newDist / dist;
+          verts[i] = px + dx * scale;
+          verts[i + 1] = py + dy * scale;
+        }
+        verts[i + 2] = knot.z;
+      }
+    }),
+  );
+
+  const innerHole = tracker.track(
+    tracker.track(innerCS.extrude(H + 2)).translate([0, 0, -1]),
+  );
+  const parts: Manifold[] = [tracker.track(warpedOuter.subtract(innerHole))];
 
   // Continuous inner perimeter lock-ring along Z = 0..ringH (stepped beveled slices for 45°-safe taper)
   if (config.enableLockRing && config.lockRingWidthMm > 0.4) {
@@ -207,32 +299,6 @@ function buildRoundedRectShell(
     }
   }
 
-  // Outer pour-level witness bands (keeping inner wall 100% smooth)
-  const witnessZs = getWitnessRingHeights(layout, config);
-  if (witnessZs.length > 0) {
-    const bandOuterCS = makeRoundedRectCS(
-      wasm,
-      tracker,
-      outerW + 1.1,
-      outerD + 1.1,
-      outerR + 0.55,
-      segs,
-    );
-    const bandInnerCS = makeRoundedRectCS(
-      wasm,
-      tracker,
-      outerW - 1.2,
-      outerD - 1.2,
-      Math.max(1, outerR - 0.6),
-      segs,
-    );
-    const bandRingCS = tracker.track(bandOuterCS.subtract(bandInnerCS));
-    for (const wz of witnessZs) {
-      const bandM = tracker.track(bandRingCS.extrude(1.0));
-      parts.push(tracker.track(bandM.translate([0, 0, wz - 0.5])));
-    }
-  }
-
   return parts.length === 1 ? parts[0] : tracker.track(wasm.Manifold.union(parts));
 }
 
@@ -246,6 +312,7 @@ function buildKeysManifold(
   tracker: WasmTracker,
   layout: MoldLayoutSolution,
   config: MoldFrameConfig,
+  wallSpec: OuterWallProfileSpec,
   detail: MeshDetailLevel,
 ): Manifold | null {
   if (layout.keyFootprints.length === 0) return null;
@@ -256,20 +323,23 @@ function buildKeysManifold(
   const slopeRatio = 1 / Math.max(0.25, Math.tan((taperDeg * Math.PI) / 180));
   const H = layout.totalHeightMm;
 
-  // Clip envelope so no key can ever protrude through the outer cylinder/rect surface
+  // Clip envelope against the minimum wall thickness so no key ever pokes through a slim wall
+  const minWall = Math.min(wallSpec.baseWallMm, wallSpec.upperWallMm);
+  const safeEmbed = Math.max(0.6, minWall - 0.35);
   const segs = detail === 'preview' ? 64 : 128;
   let outerClip: Manifold;
   if (isRound) {
-    const clipR = layout.outerDiameterMm * 0.5 - 0.45;
+    const clipR = layout.innerDiameterMm * 0.5 + safeEmbed;
     outerClip = tracker.track(wasm.Manifold.cylinder(H + 2, clipR, clipR, segs));
     outerClip = tracker.track(outerClip.translate([0, 0, -1]));
   } else {
+    const innerR = Math.max(1.5, layout.cornerRadiusMm - layout.wallThicknessMm);
     const clipCS = makeRoundedRectCS(
       wasm,
       tracker,
-      layout.outerWidthMm - 0.9,
-      layout.outerDepthMm - 0.9,
-      Math.max(1.0, layout.cornerRadiusMm - 0.45),
+      layout.innerWidthMm + 2 * safeEmbed,
+      layout.innerDepthMm + 2 * safeEmbed,
+      Math.max(1.0, innerR + safeEmbed),
       detail === 'preview' ? 20 : 40,
     );
     const extruded = tracker.track(clipCS.extrude(H + 2));
@@ -494,6 +564,7 @@ function buildAlignmentIndexRib(
   tracker: WasmTracker,
   layout: MoldLayoutSolution,
   config: MoldFrameConfig,
+  wallSpec: OuterWallProfileSpec,
 ): Manifold | null {
   if (!config.enableAlignmentIndex) return null;
 
@@ -501,8 +572,11 @@ function buildAlignmentIndexRib(
     layout.housingShape === 'round_cylinder' || layout.housingShape === 'single_die_cup';
   const ribW = 3.2;
   const ribProud = 1.15;
-  const ribEmbed = 1.1;
-  const ribH = Math.min(11.0, layout.totalHeightMm * 0.26);
+  const ribEmbed = Math.min(wallSpec.baseWallMm * 0.55, 1.8);
+  const ribH =
+    wallSpec.effectiveProfile === 'flanged_slim'
+      ? Math.max(4.8, Math.min(wallSpec.flangeHeightMm - 0.1, 9.5))
+      : Math.min(10.0, layout.totalHeightMm * 0.24);
   const hw = ribW * 0.5;
 
   // Rounded half-pill cross-section extending along +Y (90°)
@@ -605,19 +679,21 @@ function buildPolygonsBounds(polys: Vec2[][]): {
 
 /**
  * Maps a planar extruded relief Manifold (XY centered, Z in [zMin, zMax])
- * onto the outer wall of a cylinder at `baseAngleRad` & `centerZ`.
- * Uses positive-Jacobian cylindrical coordinates (det J = r / outerR > 0)
- * so normals stay strictly outward and text/logos read upright and un-mirrored.
+ * onto the outer wall of a cylinder following the exact Z-varying outer wall profile
+ * (flanged_slim, smooth_taper, or straight). Uses positive-Jacobian coordinates so
+ * normals stay strictly outward and text/logos read upright and un-mirrored.
  */
 function wrapReliefOnCylinder(
   tracker: WasmTracker,
   planarSolid: Manifold,
-  outerR: number,
+  innerR: number,
+  baseKnots: readonly OuterWallKnot[],
   baseAngleRad: number,
   centerZ: number,
   detail: MeshDetailLevel,
+  maxRefineLen?: number,
 ): Manifold {
-  const refineLen = detail === 'preview' ? 2.4 : 1.15;
+  const refineLen = maxRefineLen ?? (detail === 'preview' ? 2.4 : 1.15);
   const refined = tracker.track(planarSolid.refineToLength(refineLen));
   return tracker.track(
     refined.warpBatch((verts, count) => {
@@ -625,44 +701,63 @@ function wrapReliefOnCylinder(
         const x = verts[i];
         const y = verts[i + 1];
         const z = verts[i + 2];
-        const theta = baseAngleRad + x / outerR;
-        const r = outerR + z;
+        const worldZ = centerZ + y;
+        const localOuterR = innerR + sampleOuterWallAtZ(worldZ, baseKnots);
+        const theta = baseAngleRad + x / localOuterR;
+        const r = localOuterR + z;
         verts[i] = r * Math.cos(theta);
         verts[i + 1] = r * Math.sin(theta);
-        verts[i + 2] = centerZ + y;
+        verts[i + 2] = worldZ;
       }
     }),
   );
 }
 
 /**
- * Places a planar extruded relief onto one of the 4 flat exterior walls of a rounded rectangle.
+ * Places a planar extruded relief onto one of the 4 flat exterior walls of a rounded rectangle,
+ * conforming flush to flanged_slim, smooth_taper, or straight outer wall profiles.
  * face: 'front' (-Y), 'back' (+Y), 'right' (+X), 'left' (-X)
  */
 function placeReliefOnRectWall(
   tracker: WasmTracker,
   planarSolid: Manifold,
   face: 'front' | 'back' | 'right' | 'left',
-  outerW: number,
-  outerD: number,
+  innerW: number,
+  innerD: number,
+  wallSpec: OuterWallProfileSpec,
   centerZ: number,
+  detail: MeshDetailLevel,
 ): Manifold {
+  // Shift planar Z (outward normal before rotation) by the exact local outer wall thickness at worldZ = centerZ + y
+  const source =
+    wallSpec.effectiveProfile !== 'straight'
+      ? tracker.track(planarSolid.refineToLength(detail === 'preview' ? 3.0 : 1.5))
+      : planarSolid;
+  const conformed = tracker.track(
+    source.warpBatch((verts, count) => {
+      for (let i = 0; i < count * 3; i += 3) {
+        const worldZ = centerZ + verts[i + 1];
+        verts[i + 2] += sampleOuterWallAtZ(worldZ, wallSpec.knots);
+      }
+    }),
+  );
+
   // Planar solid has +X right, +Y up, +Z outward normal.
   // Rotate X by +90° -> +X right, +Y -> +Z (up), +Z -> -Y (front outward normal!).
-  const upright = tracker.track(planarSolid.rotate([90, 0, 0]));
+  const upright = tracker.track(conformed.rotate([90, 0, 0]));
   if (face === 'front') {
-    return tracker.track(upright.translate([0, -outerD * 0.5, centerZ]));
+    return tracker.track(upright.translate([0, -innerD * 0.5, centerZ]));
   }
   if (face === 'back') {
     const rot = tracker.track(upright.rotate([0, 0, 180]));
-    return tracker.track(rot.translate([0, outerD * 0.5, centerZ]));
+    return tracker.track(rot.translate([0, innerD * 0.5, centerZ]));
   }
   if (face === 'right') {
     const rot = tracker.track(upright.rotate([0, 0, 90]));
-    return tracker.track(rot.translate([outerW * 0.5, 0, centerZ]));
+    return tracker.track(rot.translate([innerW * 0.5, 0, centerZ]));
   }
   const rot = tracker.track(upright.rotate([0, 0, -90]));
-  return tracker.track(rot.translate([-outerW * 0.5, 0, centerZ]));
+  return tracker.track(rot.translate([-innerW * 0.5, 0, centerZ]));
 }
 
 function applyOuterBranding(
@@ -671,105 +766,152 @@ function applyOuterBranding(
   shell: Manifold,
   project: DiceProjectState,
   layout: MoldLayoutSolution,
+  wallSpec: OuterWallProfileSpec,
   font: Font | null,
   detail: MeshDetailLevel,
 ): Manifold {
   const config = project.moldFrame;
   const isRound =
     layout.housingShape === 'round_cylinder' || layout.housingShape === 'single_die_cup';
-  const outerR = layout.outerDiameterMm * 0.5;
+  const innerR = layout.innerDiameterMm * 0.5;
   const H = layout.totalHeightMm;
 
   const embossParts: Manifold[] = [];
   const debossParts: Manifold[] = [];
 
-  const embedDepth = 1.25;
-  const maxDeboss = Math.min(config.outerSvgReliefMm, Math.max(0.4, layout.wallThicknessMm * 0.38));
+  // Pick a balanced vertical zone that avoids bottom flange chamfer, base-rim watermark & top stiffening collar
+  const useSlimBand =
+    wallSpec.effectiveProfile === 'flanged_slim' &&
+    wallSpec.slimEndZ - wallSpec.slimStartZ >= 14;
+  const safeBottomZ = useSlimBand ? wallSpec.slimStartZ + 1.2 : 7.2;
+  const safeTopZ = useSlimBand ? wallSpec.slimEndZ - 1.2 : H - 4.0;
   const relief = clamp(config.outerSvgReliefMm, 0.3, 3.0);
 
-  // Pick a balanced vertical Z center that avoids the bottom rim & top rim
-  const safeMarginZ = 5.0;
-  const maxLogoH = Math.max(8, H - 2 * safeMarginZ);
-  const logoH = clamp(config.outerSvgHeightMm, 8, maxLogoH);
-  const centerZ = clamp(H * 0.5, safeMarginZ + logoH * 0.5, H - safeMarginZ - logoH * 0.5);
+  // 1) Always-on Dice Chaos Masters App Logo (locked to official App Logo SVG, at least 1 side)
+  {
+    const unitPolys = getDiceChaosAppLogoPolygons();
+    if (unitPolys.length > 0) {
+      const validSideSet = new Set<MoldLogoSide>(['front', 'back', 'left', 'right']);
+      const rawSides: MoldLogoSide[] = [];
+      for (const s of config.outerSvgSides ?? []) {
+        if (validSideSet.has(s) && !rawSides.includes(s)) rawSides.push(s);
+      }
+      if (rawSides.length === 0) rawSides.push('front');
 
-  // 1) Outer SVG Emblems
-  if (config.enableOuterSvg && config.outerSvgCount > 0) {
-    const svgAsset =
-      project.svgAssets.find((a) => a.id === config.outerSvgId) ?? project.svgAssets[0];
-    if (svgAsset) {
-      const unitPolys = parseSvgToNormalizedPolygons(svgAsset.svgContent);
-      if (unitPolys.length > 0) {
-        // Clamp width so logo stays clean on flat rect walls or cylinder arcs
-        const maxWidthMm = isRound
-          ? Math.min(logoH * 1.4, (outerR * Math.PI) / Math.max(2, config.outerSvgCount) * 0.72)
-          : Math.max(10, Math.min(layout.outerWidthMm, layout.outerDepthMm) - 2 * layout.cornerRadiusMm - 6);
-        const scaledPolys = unitPolys.map((poly) =>
-          poly.map(([x, y]) => [x * logoH, y * logoH] as Vec2),
+      const angleOffsetDeg = isRound
+        ? clamp(config.outerSvgAngleOffsetDeg ?? 0, -45, 45)
+        : 0;
+      const vAlign = config.outerSvgVerticalAlign ?? 'below_pour';
+
+      // Avoid overlapping optional front Set Name label when both occupy lower front wall
+      let activeSides = rawSides;
+      let forceUpperForFrontOverlap = false;
+      if (config.enableOuterLabel && vAlign !== 'upper' && (!isRound || Math.abs(angleOffsetDeg) < 22)) {
+        if (rawSides.length > 1) {
+          activeSides = rawSides.filter((s) => s !== 'front');
+        } else if (rawSides[0] === 'front') {
+          forceUpperForFrontOverlap = true;
+        }
+      }
+
+      const effectiveAlign = forceUpperForFrontOverlap ? 'upper' : vAlign;
+      let effectiveLogoH: number;
+      let logoCenterZ: number;
+
+      if (
+        effectiveAlign === 'below_pour' &&
+        config.enableOuterPourRings &&
+        layout.basePourHeightMm - 1.4 - safeBottomZ >= 10
+      ) {
+        const bandTop = layout.basePourHeightMm - 1.4;
+        effectiveLogoH = clamp(config.outerSvgHeightMm, 8, Math.max(8, bandTop - safeBottomZ));
+        logoCenterZ = (safeBottomZ + bandTop) * 0.5;
+      } else if (effectiveAlign === 'below_pour') {
+        effectiveLogoH = clamp(config.outerSvgHeightMm, 8, Math.max(8, safeTopZ - safeBottomZ));
+        logoCenterZ = clamp(
+          safeBottomZ + (safeTopZ - safeBottomZ) * 0.42,
+          safeBottomZ + effectiveLogoH * 0.5,
+          safeTopZ - effectiveLogoH * 0.5,
         );
-        const b = buildPolygonsBounds(scaledPolys);
-        const wSpan = Math.max(0.1, b.maxX - b.minX);
-        const fitScale = wSpan > maxWidthMm ? maxWidthMm / wSpan : 1.0;
-        const finalPolys =
-          fitScale < 0.999
-            ? scaledPolys.map((poly) =>
-                poly.map(([x, y]) => [x * fitScale, y * fitScale] as Vec2),
-              )
-            : scaledPolys;
+      } else if (effectiveAlign === 'upper') {
+        effectiveLogoH = clamp(config.outerSvgHeightMm, 8, Math.max(8, safeTopZ - safeBottomZ));
+        logoCenterZ = clamp(
+          safeTopZ - effectiveLogoH * 0.5,
+          safeBottomZ + effectiveLogoH * 0.5,
+          safeTopZ - effectiveLogoH * 0.5,
+        );
+      } else {
+        effectiveLogoH = clamp(config.outerSvgHeightMm, 8, Math.max(8, safeTopZ - safeBottomZ));
+        logoCenterZ = (safeBottomZ + safeTopZ) * 0.5;
+      }
 
-        const svgCS = tracker.track(wasm.CrossSection.ofPolygons(finalPolys, 'EvenOdd'));
-        if (!svgCS.isEmpty()) {
-          const isEmboss = config.outerSvgStyle === 'emboss';
-          const extrudeH = isEmboss ? embedDepth + relief : embedDepth + maxDeboss;
-          const zShift = isEmboss ? -embedDepth : -maxDeboss;
-          const rawSolid = tracker.track(svgCS.extrude(extrudeH, 2));
-          const planarSolid = tracker.track(rawSolid.translate([0, 0, zShift]));
+      const logoZoneWall = sampleOuterWallAtZ(logoCenterZ, wallSpec.knots);
+      const logoEmbed = Math.min(1.15, Math.max(0.55, logoZoneWall * 0.45));
+      const logoDeboss = Math.min(config.outerSvgReliefMm, Math.max(0.4, logoZoneWall * 0.38));
+      const logoOuterR = innerR + logoZoneWall;
 
-          if (isRound) {
-            const baseAngles =
-              config.outerSvgCount === 1
-                ? [90]
-                : config.outerSvgCount === 2
-                  ? [0, 180]
-                  : [0, 90, 180, 270];
-            // If outer Set Name label is enabled on front (270°), skip 270° logo to prevent overlap
-            const angles = config.enableOuterLabel
-              ? baseAngles.filter((a) => a !== 270)
-              : baseAngles;
-            for (const deg of angles) {
-              const wrapped = wrapReliefOnCylinder(
-                tracker,
-                planarSolid,
-                outerR,
-                (deg * Math.PI) / 180,
-                centerZ,
-                detail,
-              );
-              if (isEmboss) embossParts.push(wrapped);
-              else debossParts.push(wrapped);
-            }
-          } else {
-            const allFaces: Array<'front' | 'back' | 'right' | 'left'> =
-              config.outerSvgCount === 1
-                ? ['back']
-                : config.outerSvgCount === 2
-                  ? ['front', 'back']
-                  : ['front', 'back', 'right', 'left'];
-            const faces = config.enableOuterLabel
-              ? allFaces.filter((f) => f !== 'front')
-              : allFaces;
-            for (const face of faces) {
-              const placed = placeReliefOnRectWall(
-                tracker,
-                planarSolid,
-                face,
-                layout.outerWidthMm,
-                layout.outerDepthMm,
-                centerZ,
-              );
-              if (isEmboss) embossParts.push(placed);
-              else debossParts.push(placed);
-            }
+      const maxWidthMm = isRound
+        ? Math.min(
+            effectiveLogoH * 1.35,
+            ((logoOuterR * Math.PI) / Math.max(2, activeSides.length)) * 0.72,
+          )
+        : Math.max(
+            10,
+            Math.min(layout.outerWidthMm, layout.outerDepthMm) - 2 * layout.cornerRadiusMm - 6,
+          );
+      const ub = buildPolygonsBounds(unitPolys);
+      const uW = Math.max(1e-4, ub.maxX - ub.minX);
+      const uH = Math.max(1e-4, ub.maxY - ub.minY);
+      const scale = Math.min(effectiveLogoH / uH, maxWidthMm / uW);
+      const finalPolys = unitPolys.map((poly) =>
+        poly.map(([x, y]) => [x * scale, y * scale] as Vec2),
+      );
+
+      const svgCS = tracker.track(wasm.CrossSection.ofPolygons(finalPolys, 'EvenOdd'));
+      if (!svgCS.isEmpty()) {
+        const isEmboss = config.outerSvgStyle === 'emboss';
+        const extrudeH = isEmboss ? logoEmbed + relief : logoEmbed + logoDeboss;
+        const zShift = isEmboss ? -logoEmbed : -logoDeboss;
+        const rawSolid = tracker.track(svgCS.extrude(extrudeH, 2));
+        const planarSolid = tracker.track(rawSolid.translate([0, 0, zShift]));
+
+        const sideToBaseAngle: Record<MoldLogoSide, number> = {
+          right: 0,
+          back: 90,
+          left: 180,
+          front: 270,
+        };
+
+        if (isRound) {
+          for (const side of activeSides) {
+            const deg = sideToBaseAngle[side] + angleOffsetDeg;
+            const wrapped = wrapReliefOnCylinder(
+              tracker,
+              planarSolid,
+              innerR,
+              wallSpec.knots,
+              (deg * Math.PI) / 180,
+              logoCenterZ,
+              detail,
+              detail === 'preview' ? 1.8 : 0.95,
+            );
+            if (isEmboss) embossParts.push(wrapped);
+            else debossParts.push(wrapped);
+          }
+        } else {
+          for (const face of activeSides) {
+            const placed = placeReliefOnRectWall(
+              tracker,
+              planarSolid,
+              face,
+              layout.innerWidthMm,
+              layout.innerDepthMm,
+              wallSpec,
+              logoCenterZ,
+              detail,
+            );
+            if (isEmboss) embossParts.push(placed);
+            else debossParts.push(placed);
           }
         }
       }
@@ -777,6 +919,10 @@ function applyOuterBranding(
   }
 
   // 2) Optional Outer Set Name / Size Label Text
+  const labelZoneWall = sampleOuterWallAtZ((safeBottomZ + safeTopZ) * 0.45, wallSpec.knots);
+  const embedDepth = Math.min(1.15, Math.max(0.55, labelZoneWall * 0.45));
+  const maxDeboss = Math.min(config.outerSvgReliefMm, Math.max(0.4, labelZoneWall * 0.38));
+  const brandOuterR = innerR + labelZoneWall;
   if (config.enableOuterLabel && font) {
     const defaultLabel = `${project.setName.replace(/_/g, ' ').trim()} · ${Math.round(
       isRound ? layout.outerDiameterMm : layout.outerWidthMm,
@@ -791,7 +937,7 @@ function applyOuterBranding(
         const textW = Math.max(0.1, b.maxX - b.minX);
         const textH = Math.max(0.1, b.maxY - b.minY);
         const maxArcW = isRound
-          ? outerR * ((105 * Math.PI) / 180)
+          ? brandOuterR * ((105 * Math.PI) / 180)
           : Math.max(14, layout.outerWidthMm - 2 * layout.cornerRadiusMm - 8);
         const maxH = Math.min(11.0, H * 0.22);
         const scale = Math.min(maxArcW / textW, maxH / textH, 1.15);
@@ -808,16 +954,20 @@ function applyOuterBranding(
           const rawSolid = tracker.track(textCS.extrude(extrudeH, 2));
           const planarSolid = tracker.track(rawSolid.translate([0, 0, zShift]));
 
-          // Sit neatly below the Base Pour witness ring so horizontal rings never slice across letters
+          // Sit neatly inside the vertical slim wall & below the Base Pour witness ring
+          const textHalfH = (textH * scale) * 0.55;
+          const minLabelZ = Math.max(8.5, safeBottomZ + textHalfH);
+          const maxLabelZ = Math.max(minLabelZ, Math.min(H - 7.5, safeTopZ - textHalfH));
           const preferredZ = config.enableOuterPourRings
-            ? Math.min(H * 0.42, layout.basePourHeightMm - (textH * scale) * 0.65 - 2.2)
-            : H * 0.5;
-          const labelCenterZ = clamp(preferredZ, 7.5, H - 7.5);
+            ? Math.min((safeBottomZ + safeTopZ) * 0.45, layout.basePourHeightMm - textHalfH - 2.2)
+            : (safeBottomZ + safeTopZ) * 0.5;
+          const labelCenterZ = clamp(preferredZ, minLabelZ, maxLabelZ);
           const placed = isRound
             ? wrapReliefOnCylinder(
                 tracker,
                 planarSolid,
-                outerR,
+                innerR,
+                wallSpec.knots,
                 (270 * Math.PI) / 180,
                 labelCenterZ,
                 detail,
@@ -826,14 +976,87 @@ function applyOuterBranding(
                 tracker,
                 planarSolid,
                 'front',
-                layout.outerWidthMm,
-                layout.outerDepthMm,
+                layout.innerWidthMm,
+                layout.innerDepthMm,
+                wallSpec,
                 labelCenterZ,
+                detail,
               );
 
           if (isEmboss) embossParts.push(placed);
           else debossParts.push(placed);
         }
+      }
+    }
+  }
+
+  // 3) Hardcoded "DiceChaos.com/masters" front base-rim mark (always applied: Deboss or Emboss)
+  {
+    const markPolys = getDiceChaosWatermarkPolygons();
+    if (markPolys.length > 0) {
+      const mb = buildPolygonsBounds(markPolys);
+      const rawW = Math.max(1e-4, mb.maxX - mb.minX);
+      const rawH = Math.max(1e-4, mb.maxY - mb.minY);
+
+      let markH: number;
+      let markCenterZ: number;
+      if (wallSpec.effectiveProfile === 'flanged_slim') {
+        markH = clamp(wallSpec.flangeHeightMm - 2.4, 2.8, 4.1);
+        markCenterZ = clamp(
+          wallSpec.flangeHeightMm * 0.5,
+          1.2 + markH * 0.5,
+          Math.max(1.2 + markH * 0.5, wallSpec.flangeHeightMm - 1.0 - markH * 0.5),
+        );
+      } else {
+        markH = 4.2;
+        markCenterZ = 3.6;
+      }
+
+      const markWall = sampleOuterWallAtZ(markCenterZ, wallSpec.knots);
+      const outerRAtMark = innerR + markWall;
+      const maxSpanW = isRound
+        ? outerRAtMark * ((148 * Math.PI) / 180)
+        : Math.max(18, layout.outerWidthMm - 2 * layout.cornerRadiusMm - 8);
+      const scale = Math.min(markH / rawH, maxSpanW / rawW);
+
+      const finalMarkPolys = markPolys.map((poly) =>
+        poly.map(([x, y]) => [x * scale, y * scale] as Vec2),
+      );
+      const markCS = tracker.track(wasm.CrossSection.ofPolygons(finalMarkPolys, 'EvenOdd'));
+      if (!markCS.isEmpty()) {
+        const isEmboss = config.brandMarkStyle === 'emboss';
+        const markEmbed = Math.min(1.0, Math.max(0.5, markWall * 0.35));
+        const markRelief = 0.65;
+        const markDeboss = Math.min(0.7, Math.max(0.4, markWall * 0.3));
+        const extrudeH = isEmboss ? markEmbed + markRelief : markEmbed + markDeboss;
+        const zShift = isEmboss ? -markEmbed : -markDeboss;
+        const rawSolid = tracker.track(markCS.extrude(extrudeH, 2));
+        const planarSolid = tracker.track(rawSolid.translate([0, 0, zShift]));
+
+        const placed = isRound
+          ? wrapReliefOnCylinder(
+              tracker,
+              planarSolid,
+              innerR,
+              wallSpec.knots,
+              (270 * Math.PI) / 180,
+              markCenterZ,
+              detail,
+              detail === 'preview' ? 1.5 : 0.85,
+            )
+          : placeReliefOnRectWall(
+              tracker,
+              planarSolid,
+              'front',
+              layout.innerWidthMm,
+              layout.innerDepthMm,
+              wallSpec,
+              markCenterZ,
+              detail,
+            );
+
+        if (isEmboss) embossParts.push(placed);
+        else debossParts.push(placed);
       }
     }
   }
@@ -874,23 +1097,24 @@ export async function generateMoldFrameGeometry(
   try {
     const isRound =
       layout.housingShape === 'round_cylinder' || layout.housingShape === 'single_die_cup';
+    const wallSpec = computeOuterWallProfile(layout.totalHeightMm, layout.wallThicknessMm, config);
     let frame = isRound
-      ? buildRoundShell(wasm, tracker, layout, config, detail)
-      : buildRoundedRectShell(wasm, tracker, layout, config, detail);
+      ? buildRoundShell(wasm, tracker, layout, config, wallSpec, detail)
+      : buildRoundedRectShell(wasm, tracker, layout, config, wallSpec, detail);
 
-    const keysM = buildKeysManifold(wasm, tracker, layout, config, detail);
+    const keysM = buildKeysManifold(wasm, tracker, layout, config, wallSpec, detail);
     if (keysM) {
       frame = tracker.track(frame.add(keysM));
     }
 
     frame = applyResinReliefVents(wasm, tracker, frame, layout, config);
 
-    const indexRib = buildAlignmentIndexRib(wasm, tracker, layout, config);
+    const indexRib = buildAlignmentIndexRib(wasm, tracker, layout, config, wallSpec);
     if (indexRib) {
       frame = tracker.track(frame.add(indexRib));
     }
 
-    frame = applyOuterBranding(wasm, tracker, frame, project, layout, font, detail);
+    frame = applyOuterBranding(wasm, tracker, frame, project, layout, wallSpec, font, detail);
 
     const frameMesh = manifoldToMeshBufferData(frame, { computeNormals: true });
     return {

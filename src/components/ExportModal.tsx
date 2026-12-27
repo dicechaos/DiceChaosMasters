@@ -189,7 +189,24 @@ function ExportModalDialog() {
                     : moldLayout.housingShape === 'single_die_cup'
                       ? `Single-Die Mini-Mold Cup (Ø${moldLayout.outerDiameterMm.toFixed(0)} × ${moldLayout.totalHeightMm.toFixed(1)} mm)`
                       : `Round Cylinder (Ø${moldLayout.outerDiameterMm.toFixed(0)} × ${moldLayout.totalHeightMm.toFixed(1)} mm)`}{' '}
-                  · Wall {moldLayout.wallThicknessMm.toFixed(1)} mm
+                  ·{' '}
+                  {moldLayout.frameMaterial.wallProfile === 'straight'
+                    ? `Wall ${moldLayout.wallThicknessMm.toFixed(1)} mm (Uniform)`
+                    : `Wall ${moldLayout.frameMaterial.baseWallMm.toFixed(1)}→${moldLayout.frameMaterial.effectiveUpperWallMm.toFixed(1)} mm (${
+                        moldLayout.frameMaterial.wallProfile === 'flanged_slim'
+                          ? 'Flanged Slim'
+                          : 'Smooth Taper'
+                      })`}
+                </li>
+                <li>
+                  Frame Print Est.:{' '}
+                  <strong>
+                    ~{moldLayout.frameMaterial.volumeCm3.toFixed(0)} cm³ (~
+                    {moldLayout.frameMaterial.plaGrams.toFixed(0)} g PLA)
+                  </strong>
+                  {moldLayout.frameMaterial.savedPct >= 3
+                    ? ` · −${Math.round(moldLayout.frameMaterial.savedPct)}% vs straight wall`
+                    : ''}
                 </li>
                 <li>
                   Silicone Estimate: Base {moldLayout.silicone.baseMl.toFixed(0)} mL (

@@ -3,13 +3,16 @@ import type {
   DiceProjectState,
   DieSettings,
   Mat4,
+  MoldDiePlacementOverride,
   MoldFrameConfig,
+  MoldFrameMaterialEstimate,
   MoldHousingShape,
   MoldKeyFootprint,
   MoldLayoutSolution,
   MoldPressurePotCheck,
   MoldSiliconeEstimate,
   MoldTapeFaceMode,
+  MoldWallProfile,
   PlacedMoldDie,
   PressurePotPreset,
   Vec2,
@@ -1506,15 +1509,74 @@ export function solveMoldLayout(
   };
 
   // Pressure Pot clearance check
+  const wallSpec = computeOuterWallProfile(totalHeightMm, wallT, config);
+
+  const integrateShellVolumeMm3 = (knots: readonly OuterWallKnot[]): number => {
+    let vol = 0;
+    if (isRound) {
+      for (let i = 0; i < knots.length - 1; i++) {
+        const dz = knots[i + 1].z - knots[i].z;
+        if (dz <= 0) continue;
+        const r0 = innerR + knots[i].wallMm;
+        const r1 = innerR + knots[i + 1].wallMm;
+        vol +=
+          ((Math.PI * dz) / 3) * (r0 * r0 + r0 * r1 + r1 * r1) -
+          Math.PI * innerR * innerR * dz;
+      }
+    } else {
+      const coreW = Math.max(0, innerWidthMm - 2 * innerCornerR);
+      const coreD = Math.max(0, innerDepthMm - 2 * innerCornerR);
+      const rectArea = (w: number) => {
+        const r = innerCornerR + w;
+        return coreW * coreD + 2 * (coreW + coreD) * r + Math.PI * r * r;
+      };
+      const innerA = rectArea(0);
+      for (let i = 0; i < knots.length - 1; i++) {
+        const dz = knots[i + 1].z - knots[i].z;
+        if (dz <= 0) continue;
+        const w0 = knots[i].wallMm;
+        const w1 = knots[i + 1].wallMm;
+        const wm = (w0 + w1) * 0.5;
+        const outerVol = (dz / 6) * (rectArea(w0) + 4 * rectArea(wm) + rectArea(w1));
+        vol += outerVol - innerA * dz;
+      }
+    }
+    return Math.max(0, vol);
+  };
+
+  const shellVolMm3 = integrateShellVolumeMm3(wallSpec.knots);
+  const straightShellVolMm3 = integrateShellVolumeMm3([
+    { z: 0, wallMm: wallT },
+    { z: totalHeightMm, wallMm: wallT },
+  ]);
+  const volumeCm3 = (shellVolMm3 + lockFeatureVolumeMm3) / 1000;
+  const straightVolumeCm3 = (straightShellVolMm3 + lockFeatureVolumeMm3) / 1000;
+  const savedPct =
+    straightVolumeCm3 > 0.1
+      ? Math.max(0, ((straightVolumeCm3 - volumeCm3) / straightVolumeCm3) * 100)
+      : 0;
+
+  const frameMaterial: MoldFrameMaterialEstimate = {
+    wallProfile: wallSpec.effectiveProfile,
+    baseWallMm: wallSpec.baseWallMm,
+    effectiveUpperWallMm: wallSpec.upperWallMm,
+    volumeCm3,
+    plaGrams: volumeCm3 * 1.24,
+    resinMl: volumeCm3,
+    straightVolumeCm3,
+    savedPct,
+  };
+
   const potDiameterMm = getPressurePotDiameterMm(
     config.pressurePotPreset,
     config.customPotDiameterMm,
   );
+  const logoMidWall = sampleOuterWallAtZ(totalHeightMm * 0.45, wallSpec.knots);
+  const embossProtrusionBeyondBase = Math.max(0, logoMidWall + config.outerSvgReliefMm - wallT);
   const embossExtra =
-    config.enableOuterSvg && config.outerSvgCount > 0 && config.outerSvgStyle === 'emboss'
-      ? 2 * config.outerSvgReliefMm
-      : 0;
-  const frameFootprintMm = outerDiameterMm + embossExtra;
+    config.outerSvgStyle === 'emboss' ? 2 * embossProtrusionBeyondBase : 0;
+  const brandMarkExtra = config.brandMarkStyle === 'emboss' ? 0.7 : 0;
+  const frameFootprintMm = outerDiameterMm + Math.max(embossExtra, brandMarkExtra);
   const potCheck: MoldPressurePotCheck = {
     enabled: config.pressurePotPreset !== 'none' && potDiameterMm > 0,
     preset: config.pressurePotPreset,
@@ -1543,10 +1605,141 @@ export function solveMoldLayout(
     keyFootprints,
     silicone,
     potCheck,
+    frameMaterial,
     hasCollisions,
     hasTightClearance,
     minClearanceMm: Number.isFinite(globalMinClearance) ? globalMinClearance : 0,
   };
+}
+
+export interface OuterWallKnot {
+  z: number;
+  wallMm: number;
+}
+
+export interface OuterWallProfileSpec {
+  effectiveProfile: MoldWallProfile;
+  baseWallMm: number;
+  upperWallMm: number;
+  flangeHeightMm: number;
+  slimStartZ: number;
+  slimEndZ: number;
+  topLipExtraMm: number;
+  knots: OuterWallKnot[];
+}
+
+/**
+ * Computes piecewise-linear outer-wall thickness knots from Z = 0 to Z = H
+ * while keeping the inner push-through bore strictly vertical (0° taper)
+ * and all outer overhangs <= 45° support-free.
+ */
+export function computeOuterWallProfile(
+  totalHeightMm: number,
+  wallThicknessMm: number,
+  config: MoldFrameConfig,
+): OuterWallProfileSpec {
+  const H = Math.max(20, totalHeightMm);
+  const baseWall = Math.max(2.0, wallThicknessMm);
+  const rawSlim =
+    typeof config.slimUpperWallMm === 'number' && Number.isFinite(config.slimUpperWallMm)
+      ? config.slimUpperWallMm
+      : 2.4;
+  const slimWall = Math.min(baseWall, Math.max(1.8, Math.min(6.0, rawSlim)));
+  const delta = Math.max(0, baseWall - slimWall);
+  const requestedProfile: MoldWallProfile = config.wallProfile ?? 'flanged_slim';
+
+  if (requestedProfile === 'straight' || delta < 0.15) {
+    return {
+      effectiveProfile: 'straight',
+      baseWallMm: baseWall,
+      upperWallMm: baseWall,
+      flangeHeightMm: 0,
+      slimStartZ: 0,
+      slimEndZ: H,
+      topLipExtraMm: 0,
+      knots: [
+        { z: 0, wallMm: baseWall },
+        { z: H, wallMm: baseWall },
+      ],
+    };
+  }
+
+  if (requestedProfile === 'smooth_taper') {
+    const lipZ = Math.min(2.0, H * 0.08);
+    return {
+      effectiveProfile: 'smooth_taper',
+      baseWallMm: baseWall,
+      upperWallMm: slimWall,
+      flangeHeightMm: lipZ,
+      slimStartZ: lipZ,
+      slimEndZ: H,
+      topLipExtraMm: 0,
+      knots: [
+        { z: 0, wallMm: baseWall },
+        { z: lipZ, wallMm: baseWall },
+        { z: H, wallMm: slimWall },
+      ],
+    };
+  }
+
+  // flanged_slim: wide tape-seal base flange -> 45° inward chamfer -> slim vertical wall -> 45° top stiffening collar
+  const flangeTarget = config.enableLockRing ? config.lockRingHeightMm * 0.85 : 6.5;
+  const flangeH = Math.max(6.0, Math.min(Math.max(6.5, flangeTarget), Math.min(11.0, H * 0.24)));
+  const chamferH = Math.min(delta, Math.max(0.5, H * 0.12));
+  const zSlimStart = flangeH + chamferH;
+
+  let topLipExtra = Math.min(1.0, delta * 0.6);
+  const topLipFlatH = 2.4;
+  let zTopRampStart = H - topLipFlatH - topLipExtra;
+  if (zTopRampStart < zSlimStart + 4.0) {
+    topLipExtra = 0;
+    zTopRampStart = H;
+  }
+
+  const knots: OuterWallKnot[] = [
+    { z: 0, wallMm: baseWall },
+    { z: flangeH, wallMm: baseWall },
+    { z: zSlimStart, wallMm: slimWall },
+  ];
+
+  if (topLipExtra > 0.08) {
+    knots.push(
+      { z: zTopRampStart, wallMm: slimWall },
+      { z: H - topLipFlatH, wallMm: slimWall + topLipExtra },
+      { z: H, wallMm: slimWall + topLipExtra },
+    );
+  } else {
+    knots.push({ z: H, wallMm: slimWall });
+  }
+
+  return {
+    effectiveProfile: 'flanged_slim',
+    baseWallMm: baseWall,
+    upperWallMm: slimWall,
+    flangeHeightMm: flangeH,
+    slimStartZ: zSlimStart,
+    slimEndZ: zTopRampStart,
+    topLipExtraMm: topLipExtra,
+    knots,
+  };
+}
+
+export function sampleOuterWallAtZ(z: number, knots: readonly OuterWallKnot[]): number {
+  if (knots.length === 0) return 4.5;
+  if (z <= knots[0].z) return knots[0].wallMm;
+  const last = knots[knots.length - 1];
+  if (z >= last.z) return last.wallMm;
+  for (let i = 0; i < knots.length - 1; i++) {
+    const a = knots[i];
+    const b = knots[i + 1];
+    if (z <= b.z) {
+      const span = b.z - a.z;
+      if (span <= 1e-6) return b.wallMm;
+      const t = (z - a.z) / span;
+      return a.wallMm + (b.wallMm - a.wallMm) * t;
+    }
+  }
+  return last.wallMm;
 }
 
 /**
@@ -1611,6 +1804,161 @@ export function evaluateDraggedDieStatus(
     return 'tight';
   }
   return 'ok';
+}
+
+/**
+ * Fast O(M * N) multi-die group clearance check used during live 3D tape-bed
+ * group dragging (< 0.15 ms) so dragging a cluster of dice gives instant
+ * per-die collision / tight color feedback at 60–120 FPS.
+ */
+export function evaluateDraggedDiceStatuses(
+  movingDice: ReadonlyArray<{
+    dieId: string;
+    xMm: number;
+    yMm: number;
+    rotationDeg: number;
+  }>,
+  layout: MoldLayoutSolution,
+  config: MoldFrameConfig,
+): Record<string, PlacedMoldDie['status']> {
+  const result: Record<string, PlacedMoldDie['status']> = {};
+  if (movingDice.length === 0) return result;
+
+  const placedById = new Map<string, PlacedMoldDie>();
+  for (const d of layout.placedDice) placedById.set(d.dieId, d);
+
+  const movingEntries: Array<{
+    dieId: string;
+    xMm: number;
+    yMm: number;
+    boundingRadiusMm: number;
+    hull: Vec2[];
+  }> = [];
+  const movingMap = new Map<
+    string,
+    { xMm: number; yMm: number; boundingRadiusMm: number; hull: Vec2[] }
+  >();
+
+  for (const m of movingDice) {
+    const base = placedById.get(m.dieId);
+    if (!base) continue;
+    const hull = transformPolygon2D(base.localHull2D, m.xMm, m.yMm, m.rotationDeg);
+    const entry = {
+      dieId: m.dieId,
+      xMm: m.xMm,
+      yMm: m.yMm,
+      boundingRadiusMm: base.boundingRadiusMm,
+      hull,
+    };
+    movingEntries.push(entry);
+    movingMap.set(m.dieId, entry);
+  }
+
+  const ringInset = config.enableLockRing ? config.lockRingWidthMm : 0;
+  const innerR = layout.innerDiameterMm * 0.5;
+  const innerCornerR = Math.max(2, layout.cornerRadiusMm - layout.wallThicknessMm);
+  const usableR = Math.max(8, innerR - ringInset);
+  const usableW = Math.max(12, layout.innerWidthMm - 2 * ringInset);
+  const usableD = Math.max(12, layout.innerDepthMm - 2 * ringInset);
+  const usableCornerR = Math.max(2, innerCornerR - ringInset);
+
+  for (const m of movingEntries) {
+    let minInterDieGapMm = Infinity;
+    for (const other of layout.placedDice) {
+      if (other.dieId === m.dieId) continue;
+      const movedOther = movingMap.get(other.dieId);
+      const ox = movedOther ? movedOther.xMm : other.xMm;
+      const oy = movedOther ? movedOther.yMm : other.yMm;
+      const centerDist = Math.hypot(m.xMm - ox, m.yMm - oy);
+      if (
+        centerDist >
+        m.boundingRadiusMm + other.boundingRadiusMm + config.minInterDieWallMm + 1
+      ) {
+        continue;
+      }
+      const gap = polygonDistance2D(m.hull, movedOther ? movedOther.hull : other.worldHull2D);
+      if (gap < minInterDieGapMm) minInterDieGapMm = gap;
+    }
+
+    const minOuterWallGapMm = hullClearanceInsideBoundary(
+      m.hull,
+      layout.housingShape,
+      usableR,
+      usableW,
+      usableD,
+      usableCornerR,
+    );
+
+    let minKeyGapMm = Infinity;
+    for (const k of layout.keyFootprints) {
+      const kg = polygonDistance2D(m.hull, k.polygon2D);
+      if (kg < minKeyGapMm) minKeyGapMm = kg;
+    }
+
+    if (minInterDieGapMm <= 0.1 || minOuterWallGapMm <= 0.1 || minKeyGapMm <= 0.1) {
+      result[m.dieId] = 'collision';
+    } else if (
+      minInterDieGapMm < config.minInterDieWallMm - 0.05 ||
+      minOuterWallGapMm < config.minOuterWallMm - 0.05 ||
+      minKeyGapMm < config.minOuterWallMm - 0.05
+    ) {
+      result[m.dieId] = 'tight';
+    } else {
+      result[m.dieId] = 'ok';
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Rotates a group of selected mold dice rigidly around their shared centroid
+ * so exact inter-die spacing is preserved (reduces to in-place spin for 1 die).
+ */
+export function computeRotatedMoldGroupPlacements(
+  dice: readonly PlacedMoldDie[],
+  deltaDeg: number,
+): Record<string, MoldDiePlacementOverride> {
+  const updates: Record<string, MoldDiePlacementOverride> = {};
+  if (dice.length === 0) return updates;
+  const cx = dice.reduce((sum, d) => sum + d.xMm, 0) / dice.length;
+  const cy = dice.reduce((sum, d) => sum + d.yMm, 0) / dice.length;
+  const rad = (deltaDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  for (const d of dice) {
+    const rx = d.xMm - cx;
+    const ry = d.yMm - cy;
+    updates[d.dieId] = {
+      xMm: cx + rx * cos - ry * sin,
+      yMm: cy + rx * sin + ry * cos,
+      rotationDeg: ((d.rotationDeg + deltaDeg) % 360 + 360) % 360,
+    };
+  }
+  return updates;
+}
+
+/**
+ * Translates a group of selected mold dice so their shared centroid sits at (0, 0)
+ * while preserving all relative distances and orientations.
+ */
+export function computeCenteredMoldGroupPlacements(
+  dice: readonly PlacedMoldDie[],
+): Record<string, MoldDiePlacementOverride> {
+  const updates: Record<string, MoldDiePlacementOverride> = {};
+  if (dice.length === 0) return updates;
+  const cx = dice.reduce((sum, d) => sum + d.xMm, 0) / dice.length;
+  const cy = dice.reduce((sum, d) => sum + d.yMm, 0) / dice.length;
+
+  for (const d of dice) {
+    updates[d.dieId] = {
+      xMm: d.xMm - cx,
+      yMm: d.yMm - cy,
+      rotationDeg: d.rotationDeg,
+    };
+  }
+  return updates;
 }
 
 function iEq(a: number, b: number): boolean {

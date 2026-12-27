@@ -499,7 +499,7 @@ export interface DiceStoreState {
   moldPreviewStage: MoldPreviewStage;
   moldShowDice: boolean;
   moldShowSilicone: boolean;
-  moldSelectedDieId: string | null;
+  moldSelectedDieIds: string[];
   moldResult: GeneratedMoldFrameResult | null;
   isGeneratingMold: boolean;
   moldError: string | null;
@@ -639,12 +639,20 @@ export interface DiceStoreState {
     placement: MoldDiePlacementOverride,
     commitHistory?: boolean,
   ) => void;
+  setMoldDicePlacements: (
+    updates: Record<string, MoldDiePlacementOverride>,
+    commitHistory?: boolean,
+    coalesceKey?: string | null,
+  ) => void;
   resetSingleMoldDiePlacement: (dieId: string) => void;
+  resetMoldSelectedPlacements: (dieIds: string[]) => void;
   resetMoldDiePlacements: () => void;
   setMoldPreviewStage: (stage: MoldPreviewStage) => void;
   setMoldShowDice: (show: boolean) => void;
   setMoldShowSilicone: (show: boolean) => void;
-  setMoldSelectedDieId: (dieId: string | null) => void;
+  setMoldSelectedDieIds: (dieIds: string[]) => void;
+  toggleMoldSelectedDie: (dieId: string) => void;
+  selectAllMoldDice: () => void;
   rebuildMoldFrame: () => Promise<void>;
   exportMoldFrameOnly: () => Promise<void>;
 
@@ -810,7 +818,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     moldPreviewStage: 'base_pour',
     moldShowDice: true,
     moldShowSilicone: true,
-    moldSelectedDieId: null,
+    moldSelectedDieIds: [],
     moldResult: null,
     isGeneratingMold: false,
     moldError: null,
@@ -1270,15 +1278,22 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
 
       const wasMulti = prevSelected.length > 1;
       const isMulti = nextSelected.length > 1;
+      const inMoldMode = s.project.viewportMode === 'mold';
       let nextPreGroup = s.preGroupViewportMode;
       let nextViewportMode = s.project.viewportMode;
 
-      if (!wasMulti && isMulti) {
-        nextPreGroup = s.project.viewportMode;
-        nextViewportMode = 'tray';
-      } else if (wasMulti && !isMulti) {
-        nextViewportMode = s.preGroupViewportMode;
+      if (!inMoldMode) {
+        if (!wasMulti && isMulti) {
+          nextPreGroup = s.project.viewportMode;
+          nextViewportMode = 'tray';
+        } else if (wasMulti && !isMulti) {
+          nextViewportMode = s.preGroupViewportMode;
+        }
       }
+
+      const nextMoldSelected = inMoldMode
+        ? nextSelected.filter((id) => s.project.dice[id]?.enabled)
+        : s.moldSelectedDieIds;
 
       const statusMsg = isMulti
         ? `Selected ${nextSelected.length} dice (${nextSelected
@@ -1289,9 +1304,10 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       set({
         selectedFaceId: null,
         preGroupViewportMode: nextPreGroup,
+        moldSelectedDieIds: nextMoldSelected,
         statusMessage: statusMsg,
         activeResult:
-          nextViewportMode === 'tray'
+          nextViewportMode === 'tray' || nextViewportMode === 'mold'
             ? s.trayResults[nextActive] ?? s.activeResult
             : s.activeResult,
         project: {
@@ -1315,7 +1331,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
         if (switchedToTray || needsMissingMesh) {
           void get().regenerateTray();
         }
-      } else {
+      } else if (nextViewportMode !== 'mold') {
         void get().regenerateActiveDie();
       }
     },
@@ -1344,15 +1360,24 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
 
       const wasMulti = prevSelected.length > 1;
       const isMulti = nextSelected.length > 1;
+      const inMoldMode = s.project.viewportMode === 'mold';
       let nextPreGroup = s.preGroupViewportMode;
       let nextViewportMode = s.project.viewportMode;
 
-      if (!wasMulti && isMulti) {
-        nextPreGroup = s.project.viewportMode;
-        nextViewportMode = 'tray';
-      } else if (wasMulti && !isMulti) {
-        nextViewportMode = s.preGroupViewportMode;
+      if (!inMoldMode) {
+        if (!wasMulti && isMulti) {
+          nextPreGroup = s.project.viewportMode;
+          nextViewportMode = 'tray';
+        } else if (wasMulti && !isMulti) {
+          nextViewportMode = s.preGroupViewportMode;
+        }
       }
+
+      const nextMoldSelected = inMoldMode
+        ? preset === 'single'
+          ? []
+          : nextSelected.filter((id) => s.project.dice[id]?.enabled)
+        : s.moldSelectedDieIds;
 
       const presetLabel =
         preset === 'all'
@@ -1365,9 +1390,10 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
         selectedFaceId: null,
         multiSelectMode: nextMultiMode,
         preGroupViewportMode: nextPreGroup,
+        moldSelectedDieIds: nextMoldSelected,
         statusMessage: presetLabel,
         activeResult:
-          nextViewportMode === 'tray'
+          nextViewportMode === 'tray' || nextViewportMode === 'mold'
             ? s.trayResults[nextActive] ?? s.activeResult
             : s.activeResult,
         project: {
@@ -1391,7 +1417,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
         if (switchedToTray || needsMissingMesh) {
           void get().regenerateTray();
         }
-      } else {
+      } else if (nextViewportMode !== 'mold') {
         void get().regenerateActiveDie();
       }
     },
@@ -1761,8 +1787,10 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     openMoldDieContextMenu: (dieId, clientX, clientY, openedViaKeyboard = false) => {
       const s = get();
       if (!(dieId in s.project.dice)) return;
+      const keepGroup =
+        s.moldSelectedDieIds.length > 1 && s.moldSelectedDieIds.includes(dieId);
       set({
-        moldSelectedDieId: dieId,
+        moldSelectedDieIds: keepGroup ? s.moldSelectedDieIds : [dieId],
         contextMenu: {
           kind: 'mold-die',
           dieId,
@@ -2455,7 +2483,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
         exportScope: 'enabled',
         trayResults: {},
         moldResult: null,
-        moldSelectedDieId: null,
+        moldSelectedDieIds: [],
         moldError: null,
         historyPast: [],
         historyFuture: [],
@@ -2512,7 +2540,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
         exportScope: 'enabled',
         trayResults: {},
         moldResult: null,
-        moldSelectedDieId: null,
+        moldSelectedDieIds: [],
         moldError: null,
         historyPast: [],
         historyFuture: [],
@@ -2997,18 +3025,25 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       }
     },
 
-    setMoldDiePlacement: (dieId, placement, commitHistory = false) => {
+    setMoldDicePlacements: (updates, commitHistory = false, coalesceKey = null) => {
       const s = get();
+      const entries = Object.entries(updates);
+      if (entries.length === 0) return;
+
+      const nextPlacements: Record<string, MoldDiePlacementOverride> = {
+        ...s.project.moldFrame.diePlacements,
+      };
+      for (const [dieId, placement] of entries) {
+        nextPlacements[dieId] = {
+          xMm: Math.round(placement.xMm * 20) / 20,
+          yMm: Math.round(placement.yMm * 20) / 20,
+          rotationDeg: ((placement.rotationDeg % 360) + 360) % 360,
+        };
+      }
+
       const nextMold: MoldFrameConfig = {
         ...s.project.moldFrame,
-        diePlacements: {
-          ...s.project.moldFrame.diePlacements,
-          [dieId]: {
-            xMm: Math.round(placement.xMm * 20) / 20,
-            yMm: Math.round(placement.yMm * 20) / 20,
-            rotationDeg: ((placement.rotationDeg % 360) + 360) % 360,
-          },
-        },
+        diePlacements: nextPlacements,
       };
       const nextProject: DiceProjectState = {
         ...s.project,
@@ -3029,7 +3064,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       };
 
       if (commitHistory) {
-        commitProjectMutation(nextProject, `mold-place:${dieId}`, 'none');
+        commitProjectMutation(nextProject, coalesceKey, 'none');
         if (checkAutoFitDimensionsChanged()) {
           scheduleMoldRebuild(40);
         }
@@ -3038,11 +3073,22 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       }
     },
 
-    resetSingleMoldDiePlacement: (dieId) => {
+    setMoldDiePlacement: (dieId, placement, commitHistory = false) => {
+      get().setMoldDicePlacements(
+        { [dieId]: placement },
+        commitHistory,
+        commitHistory ? `mold-place:${dieId}` : null,
+      );
+    },
+
+    resetMoldSelectedPlacements: (dieIds) => {
       const s = get();
-      if (!(dieId in s.project.moldFrame.diePlacements)) return;
+      const toDelete = dieIds.filter((id) => id in s.project.moldFrame.diePlacements);
+      if (toDelete.length === 0) return;
       const nextPlacements = { ...s.project.moldFrame.diePlacements };
-      delete nextPlacements[dieId];
+      for (const id of toDelete) {
+        delete nextPlacements[id];
+      }
       const nextProject: DiceProjectState = {
         ...s.project,
         moldFrame: {
@@ -3064,10 +3110,20 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
           scheduleMoldRebuild(30);
         }
       }
-      const dieObj = nextProject.dice[dieId];
-      set({
-        statusMessage: `Reset ${dieObj ? getDieInstanceShortTag(dieObj, nextProject) : dieId.toUpperCase()} to auto-pack position.`,
-      });
+      if (toDelete.length === 1) {
+        const dieObj = nextProject.dice[toDelete[0]];
+        set({
+          statusMessage: `Reset ${dieObj ? getDieInstanceShortTag(dieObj, nextProject) : toDelete[0].toUpperCase()} to auto-pack position.`,
+        });
+      } else {
+        set({
+          statusMessage: `Reset ${toDelete.length} selected dice to auto-pack positions.`,
+        });
+      }
+    },
+
+    resetSingleMoldDiePlacement: (dieId) => {
+      get().resetMoldSelectedPlacements([dieId]);
     },
 
     resetMoldDiePlacements: () => {
@@ -3081,7 +3137,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       };
       commitProjectMutation(nextProject, null, 'none');
       set({
-        moldSelectedDieId: null,
+        moldSelectedDieIds: [],
         statusMessage: 'Auto-packed dice layout inside mold frame.',
       });
       scheduleMoldRebuild(20);
@@ -3090,7 +3146,42 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     setMoldPreviewStage: (stage) => set({ moldPreviewStage: stage }),
     setMoldShowDice: (show) => set({ moldShowDice: show }),
     setMoldShowSilicone: (show) => set({ moldShowSilicone: show }),
-    setMoldSelectedDieId: (dieId) => set({ moldSelectedDieId: dieId }),
+    setMoldSelectedDieIds: (dieIds) => {
+      const dice = get().project.dice;
+      const seen = new Set<string>();
+      const valid: string[] = [];
+      for (const id of dieIds) {
+        if (id in dice && !seen.has(id)) {
+          seen.add(id);
+          valid.push(id);
+        }
+      }
+      set({ moldSelectedDieIds: valid });
+    },
+    toggleMoldSelectedDie: (dieId) => {
+      const s = get();
+      if (!(dieId in s.project.dice)) return;
+      const has = s.moldSelectedDieIds.includes(dieId);
+      const next = has
+        ? s.moldSelectedDieIds.filter((id) => id !== dieId)
+        : [...s.moldSelectedDieIds, dieId];
+      set({ moldSelectedDieIds: next });
+    },
+    selectAllMoldDice: () => {
+      const s = get();
+      const order = getProjectDieOrder(s.project);
+      let ids: string[];
+      if (s.project.moldFrame.housingShape === 'single_die_cup') {
+        const target = s.project.moldFrame.singleDieTargetId ?? s.project.activeDie;
+        ids = target && target in s.project.dice ? [target] : [];
+      } else {
+        ids = order.filter((id) => s.project.dice[id]?.enabled);
+      }
+      set({
+        moldSelectedDieIds: ids,
+        statusMessage: `Selected ${ids.length} ${ids.length === 1 ? 'die' : 'dice'} in mold frame.`,
+      });
+    },
 
     rebuildMoldFrame: async () => {
       const token = ++moldGenToken;

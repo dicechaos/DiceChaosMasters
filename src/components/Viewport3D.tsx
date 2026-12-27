@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, type ComponentRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Grid, OrbitControls } from '@react-three/drei';
 import {
@@ -11,10 +11,15 @@ import {
   RotateCcw,
   RotateCw,
   Shuffle,
+  SquareDashed,
+  X,
 } from 'lucide-react';
 import * as THREE from 'three';
 import { computeCreaseNormalsBuffer } from '../engine/meshNormals';
-import { solveMoldLayout } from '../engine/mold/moldLayout';
+import {
+  computeRotatedMoldGroupPlacements,
+  solveMoldLayout,
+} from '../engine/mold/moldLayout';
 import {
   getDieInstanceLabel,
   getDieInstanceShortTag,
@@ -26,6 +31,7 @@ import type {
   FacePreviewInfo,
   GeneratedDieResult,
   MeshBufferData,
+  MoldDiePlacementOverride,
   MoldPreviewStage,
   ResinPreviewPreset,
   Vec3,
@@ -590,7 +596,8 @@ export function Viewport3D() {
   const moldPreviewStage = useDiceStore((s) => s.moldPreviewStage);
   const moldShowDice = useDiceStore((s) => s.moldShowDice);
   const moldShowSilicone = useDiceStore((s) => s.moldShowSilicone);
-  const moldSelectedDieId = useDiceStore((s) => s.moldSelectedDieId);
+  const moldSelectedDieIds = useDiceStore((s) => s.moldSelectedDieIds);
+  const multiSelectMode = useDiceStore((s) => s.multiSelectMode);
   const moldResult = useDiceStore((s) => s.moldResult);
   const isGeneratingMold = useDiceStore((s) => s.isGeneratingMold);
   const moldError = useDiceStore((s) => s.moldError);
@@ -614,9 +621,25 @@ export function Viewport3D() {
   const setMoldPreviewStage = useDiceStore((s) => s.setMoldPreviewStage);
   const setMoldShowDice = useDiceStore((s) => s.setMoldShowDice);
   const setMoldShowSilicone = useDiceStore((s) => s.setMoldShowSilicone);
-  const setMoldSelectedDieId = useDiceStore((s) => s.setMoldSelectedDieId);
-  const setMoldDiePlacement = useDiceStore((s) => s.setMoldDiePlacement);
+  const setMoldSelectedDieIds = useDiceStore((s) => s.setMoldSelectedDieIds);
+  const selectAllMoldDice = useDiceStore((s) => s.selectAllMoldDice);
+  const setMoldDicePlacements = useDiceStore((s) => s.setMoldDicePlacements);
   const resetMoldDiePlacements = useDiceStore((s) => s.resetMoldDiePlacements);
+
+  const [moldBoxSelectMode, setMoldBoxSelectMode] = useState(false);
+  const [moldMarqueeRect, setMoldMarqueeRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (project.viewportMode !== 'mold' || moldPreviewStage !== 'base_pour') {
+      setMoldBoxSelectMode(false);
+      setMoldMarqueeRect(null);
+    }
+  }, [project.viewportMode, moldPreviewStage]);
 
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null);
   const rightPointerDownRef = useRef<{ x: number; y: number } | null>(null);
@@ -665,17 +688,27 @@ export function Viewport3D() {
     [project, moldDieVolumes],
   );
 
-  const selectedMoldPlacedDie = useMemo(() => {
-    if (!liveMoldLayout || !moldSelectedDieId) return null;
-    return liveMoldLayout.placedDice.find((d) => d.dieId === moldSelectedDieId) ?? null;
-  }, [liveMoldLayout, moldSelectedDieId]);
+  const selectedMoldPlacedDice = useMemo(() => {
+    if (!liveMoldLayout || moldSelectedDieIds.length === 0) return [];
+    const sel = new Set(moldSelectedDieIds);
+    return liveMoldLayout.placedDice.filter((d) => sel.has(d.dieId));
+  }, [liveMoldLayout, moldSelectedDieIds]);
 
-  const handleMoldMoveDie = useMemo(
-    () => (dieId: string, xMm: number, yMm: number, rotationDeg: number, commit: boolean) => {
-      setMoldDiePlacement(dieId, { xMm, yMm, rotationDeg }, commit);
+  const handleMoldMoveDice = useCallback(
+    (updates: Record<string, MoldDiePlacementOverride>, commit: boolean) => {
+      const keys = Object.keys(updates);
+      setMoldDicePlacements(
+        updates,
+        commit,
+        commit ? `mold-move:${keys.sort().join(',')}` : null,
+      );
     },
-    [setMoldDiePlacement],
+    [setMoldDicePlacements],
   );
+
+  const handleExitBoxSelectMode = useCallback(() => {
+    setMoldBoxSelectMode(false);
+  }, []);
 
   const handleMoldContextMenuDie = useMemo(
     () => (dieId: string, cx: number, cy: number) => {
@@ -865,23 +898,60 @@ export function Viewport3D() {
                   <Shuffle size={12} aria-hidden="true" />
                   Auto-Pack
                 </button>
-                {selectedMoldPlacedDie && (
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  aria-pressed={moldBoxSelectMode}
+                  onClick={() => setMoldBoxSelectMode((v) => !v)}
+                  title="Box-select multiple dice (or hold Shift + Drag on tape bed)"
+                >
+                  <SquareDashed size={12} aria-hidden="true" />
+                  Box Select
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  onClick={() => {
+                    if (
+                      liveMoldLayout &&
+                      selectedMoldPlacedDice.length === liveMoldLayout.placedDice.length &&
+                      selectedMoldPlacedDice.length > 0
+                    ) {
+                      setMoldSelectedDieIds([]);
+                    } else {
+                      selectAllMoldDice();
+                    }
+                  }}
+                  title="Select all placed dice in mold (Ctrl+A)"
+                >
+                  {liveMoldLayout &&
+                  selectedMoldPlacedDice.length === liveMoldLayout.placedDice.length &&
+                  selectedMoldPlacedDice.length > 0
+                    ? 'Deselect'
+                    : 'All'}
+                </button>
+                {selectedMoldPlacedDice.length > 0 && (
                   <>
+                    <span className="mold-selection-pill">
+                      {selectedMoldPlacedDice.length === 1
+                        ? selectedMoldPlacedDice[0].shortTag
+                        : `${selectedMoldPlacedDice.length} selected`}
+                    </span>
                     <button
                       type="button"
                       className="btn btn-compact"
                       onClick={() =>
-                        setMoldDiePlacement(
-                          selectedMoldPlacedDie.dieId,
-                          {
-                            xMm: selectedMoldPlacedDie.xMm,
-                            yMm: selectedMoldPlacedDie.yMm,
-                            rotationDeg: (selectedMoldPlacedDie.rotationDeg - 15 + 360) % 360,
-                          },
+                        setMoldDicePlacements(
+                          computeRotatedMoldGroupPlacements(selectedMoldPlacedDice, -15),
                           true,
+                          'mold-rot',
                         )
                       }
-                      title={`Rotate ${selectedMoldPlacedDie.shortTag} -15°`}
+                      title={
+                        selectedMoldPlacedDice.length === 1
+                          ? `Rotate ${selectedMoldPlacedDice[0].shortTag} -15°`
+                          : `Rotate ${selectedMoldPlacedDice.length} selected dice -15° around group center`
+                      }
                     >
                       <RotateCcw size={11} aria-hidden="true" />
                     </button>
@@ -889,19 +959,28 @@ export function Viewport3D() {
                       type="button"
                       className="btn btn-compact"
                       onClick={() =>
-                        setMoldDiePlacement(
-                          selectedMoldPlacedDie.dieId,
-                          {
-                            xMm: selectedMoldPlacedDie.xMm,
-                            yMm: selectedMoldPlacedDie.yMm,
-                            rotationDeg: (selectedMoldPlacedDie.rotationDeg + 15) % 360,
-                          },
+                        setMoldDicePlacements(
+                          computeRotatedMoldGroupPlacements(selectedMoldPlacedDice, 15),
                           true,
+                          'mold-rot',
                         )
                       }
-                      title={`Rotate ${selectedMoldPlacedDie.shortTag} +15°`}
+                      title={
+                        selectedMoldPlacedDice.length === 1
+                          ? `Rotate ${selectedMoldPlacedDice[0].shortTag} +15°`
+                          : `Rotate ${selectedMoldPlacedDice.length} selected dice +15° around group center`
+                      }
                     >
                       <RotateCw size={11} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-compact"
+                      onClick={() => setMoldSelectedDieIds([])}
+                      aria-label="Clear mold die selection"
+                      title="Clear selection (Esc)"
+                    >
+                      <X size={11} aria-hidden="true" />
                     </button>
                   </>
                 )}
@@ -1168,14 +1247,18 @@ export function Viewport3D() {
               stage={moldPreviewStage}
               showDice={moldShowDice}
               showSilicone={moldShowSilicone}
-              selectedDieId={moldSelectedDieId}
+              selectedDieIds={moldSelectedDieIds}
+              multiSelectMode={multiSelectMode}
+              boxSelectMode={moldBoxSelectMode}
               trayResults={trayResults}
               resinColor={resin.color}
               resinRoughness={resin.roughness}
               resinMetalness={resin.metalness}
               controlsRef={controlsRef}
-              onSelectDie={setMoldSelectedDieId}
-              onMoveDie={handleMoldMoveDie}
+              onSelectDice={setMoldSelectedDieIds}
+              onMoveDice={handleMoldMoveDice}
+              onMarqueeRectChange={setMoldMarqueeRect}
+              onExitBoxSelectMode={handleExitBoxSelectMode}
               onContextMenuDie={handleMoldContextMenuDie}
               onContextMenuFrame={handleMoldContextMenuFrame}
               onContextMenuBed={handleMoldContextMenuBed}
@@ -1236,6 +1319,18 @@ export function Viewport3D() {
             maxDistance={320}
           />
         </Canvas>
+        {moldMarqueeRect && (
+          <div
+            className="mold-marquee-box"
+            style={{
+              left: `${moldMarqueeRect.left}px`,
+              top: `${moldMarqueeRect.top}px`,
+              width: `${moldMarqueeRect.width}px`,
+              height: `${moldMarqueeRect.height}px`,
+            }}
+            aria-hidden="true"
+          />
+        )}
       </div>
 
       {project.viewportMode === 'mold' && liveMoldLayout ? (

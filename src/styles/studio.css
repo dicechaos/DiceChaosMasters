@@ -3597,6 +3597,150 @@ input[type='checkbox']:indeterminate {
   gap: 2px;
 }
 
+.mold-material-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mold-material-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mold-savings-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--accent-cyan);
+  background: var(--accent-cyan-soft);
+  border: 1px solid color-mix(in oklab, var(--accent-cyan) 42%, transparent);
+}
+
+.mold-logo-compass {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.mold-compass-mid {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.mold-compass-side-btn {
+  min-width: 56px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.mold-compass-side-btn:hover {
+  border-color: var(--accent-cyan);
+  color: var(--text-primary);
+}
+
+.mold-compass-side-btn[aria-pressed='true'] {
+  background: var(--accent-cyan-soft);
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+}
+
+.mold-compass-frame {
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid color-mix(in oklab, var(--accent-cyan) 55%, var(--border-strong));
+  background: color-mix(in oklab, var(--bg-panel) 80%, var(--accent-cyan-soft));
+  flex-shrink: 0;
+}
+
+.mold-compass-frame.is-round {
+  border-radius: 999px;
+}
+
+.mold-compass-frame.is-rect {
+  width: 72px;
+  height: 58px;
+  border-radius: 11px;
+}
+
+.mold-compass-logo-svg {
+  width: 34px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-cyan);
+  transition: transform 0.15s ease;
+}
+
+.mold-compass-logo-svg > svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.mold-compass-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.mold-compass-presets .btn {
+  padding-inline: 4px;
+  font-size: 10.5px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.mold-marquee-box {
+  position: absolute;
+  pointer-events: none;
+  z-index: 15;
+  border-radius: 3px;
+  border: 1.5px dashed var(--accent-cyan);
+  background: color-mix(in oklab, var(--accent-cyan) 16%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--bg-canvas) 45%, transparent);
+}
+
+.mold-selection-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-cyan);
+  background: var(--accent-cyan-soft);
+  border: 1px solid color-mix(in oklab, var(--accent-cyan) 45%, transparent);
+  white-space: nowrap;
+}
+
 .mold-selected-die-bar {
   display: flex;
   align-items: center;
