@@ -6,6 +6,7 @@ import {
 } from 'react';
 import {
   Box,
+  Cylinder,
   Download,
   ExternalLink,
   FolderOpen,
@@ -38,6 +39,7 @@ const VIEWPORT_MODES: Array<{
   { id: 'tray', shortLabel: 'Tray', fullLabel: 'Full Set Tray', icon: Grid3x3 },
   { id: 'xray', shortLabel: 'X-Ray', fullLabel: 'Insert X-Ray', icon: Layers },
   { id: 'supports', shortLabel: 'Supports', fullLabel: 'Supports', icon: ShieldCheck },
+  { id: 'mold', shortLabel: 'Mold', fullLabel: 'Mold Frame Studio', icon: Cylinder },
 ];
 
 function useHorizontalToolbarFallback(

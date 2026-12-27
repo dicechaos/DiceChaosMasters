@@ -1,4 +1,9 @@
-import type { CaliperMetrics, DiceProjectState, DieKind } from '../../types/dice';
+import type {
+  CaliperMetrics,
+  DiceProjectState,
+  DieKind,
+  MoldLayoutSolution,
+} from '../../types/dice';
 import { DIE_DISPLAY_NAMES } from '../presets';
 
 export interface DieSpecRow {
@@ -15,6 +20,7 @@ export function generateCaliperSpecSheet(
   project: DiceProjectState,
   fontDisplayName: string,
   rows: DieSpecRow[],
+  moldLayout?: MoldLayoutSolution | null,
 ): string {
   const lines: string[] = [
     `# ${project.setName} — Master & Matched Insert Blank Caliper Specs`,
@@ -48,6 +54,38 @@ export function generateCaliperSpecSheet(
     const dieLabel = row.dieLabel ?? DIE_DISPLAY_NAMES[row.kind];
     lines.push(
       `| ${dieLabel} | ${row.variantLabel} | ${fontLabel} | ${depthLabel} | ${c.masterFaceToFaceMm.toFixed(2)} | ${c.masterHeightMm.toFixed(2)} | ${c.blankFaceToFaceMm.toFixed(2)} | ${c.blankHeightMm.toFixed(2)} | ${c.effectiveClearanceMm.toFixed(2)} | ${c.masterSlicerF2FMm.toFixed(2)} | ${c.blankSlicerF2FMm.toFixed(2)} | ${status} |`,
+    );
+  }
+
+  if (moldLayout) {
+    const isRound =
+      moldLayout.housingShape === 'round_cylinder' || moldLayout.housingShape === 'single_die_cup';
+    const shapeLabel =
+      moldLayout.housingShape === 'single_die_cup'
+        ? 'Single-Die Mini-Mold Cup'
+        : moldLayout.housingShape === 'rounded_rect'
+          ? 'Rounded Rectangle Push-Through Housing'
+          : 'Round Push-Through Cylinder (V2 Style)';
+    const dimLabel = isRound
+      ? `Ø${moldLayout.outerDiameterMm.toFixed(1)} mm OD / Ø${moldLayout.innerDiameterMm.toFixed(1)} mm ID`
+      : `${moldLayout.outerWidthMm.toFixed(1)} × ${moldLayout.outerDepthMm.toFixed(1)} mm Outer (R${moldLayout.cornerRadiusMm.toFixed(1)} corners)`;
+    const s = moldLayout.silicone;
+    const potText = moldLayout.potCheck.enabled
+      ? `${moldLayout.potCheck.fits ? 'Fits OK' : 'WARNING: Exceeds Pot'} (${moldLayout.potCheck.frameFootprintMm.toFixed(1)} mm vs Ø${moldLayout.potCheck.potDiameterMm.toFixed(0)} mm pot)`
+      : 'Disabled';
+
+    lines.push(
+      ``,
+      `## Mold Frame & Silicone Pour Recipe`,
+      `- **Housing Style:** ${shapeLabel}`,
+      `- **Outer / Inner Dimensions:** ${dimLabel} · Wall ${moldLayout.wallThicknessMm.toFixed(1)} mm · Height ${moldLayout.totalHeightMm.toFixed(1)} mm`,
+      `- **Print Orientation:** Flat with Keys & Lock-Ring Down on \`Z = 0\` (Support-Free, ${project.moldFrame.keyTaperDeg}° internal taper)`,
+      `- **CAD Export Scale:** Exact \`1.00×\` mm (master resin shrinkage compensation is intentionally not applied to mold frames)`,
+      `- **Base Pour (Step 1 — Tape Down):** ${moldLayout.basePourHeightMm.toFixed(1)} mm pour height · **${s.baseMl.toFixed(0)} mL** (**${s.baseG.toFixed(0)} g** at ${project.moldFrame.siliconeDensityGPerMl.toFixed(2)} g/mL)`,
+      `- **Cap Pour (Step 2 — Flip & Push-Through):** ${moldLayout.capThicknessMm.toFixed(1)} mm lid thickness · **${s.capMl.toFixed(0)} mL** (**${s.capG.toFixed(0)} g**)`,
+      `- **Total Silicone Needed:** **${s.totalMl.toFixed(0)} mL** (**${s.totalG.toFixed(0)} g** · 1:1 mix = ${s.partAG.toFixed(0)} g Part A + ${s.partBG.toFixed(0)} g Part B)`,
+      `- **Minimum Silicone Wall Clearance:** ${moldLayout.minClearanceMm.toFixed(1)} mm (${moldLayout.hasCollisions ? 'WARNING: Overlap detected' : moldLayout.hasTightClearance ? 'Tight — review layout' : 'Clearance OK'})`,
+      `- **Pressure Pot Check:** ${potText}`,
     );
   }
 

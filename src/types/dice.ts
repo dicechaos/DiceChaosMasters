@@ -61,9 +61,9 @@ export type SetTemplateId =
   | 'continuum_12'
   | 'd6_pool_6'
   | 'd10_pool_10';
-export type ViewportMode = 'single' | 'tray' | 'xray' | 'supports';
-export type InspectorTab = 'shape' | 'typography' | 'blanks' | 'export';
-export type ExportScope = 'enabled' | 'selected';
+export type ViewportMode = 'single' | 'tray' | 'xray' | 'supports' | 'mold';
+export type InspectorTab = 'shape' | 'typography' | 'blanks' | 'export' | 'mold';
+export type ExportScope = 'enabled' | 'selected' | 'mold_only';
 export type ResinPreviewPreset = 'master_grey' | 'arcane_sapphire' | 'cure_clear' | 'obsidian_cyan';
 export type ThemePreference = 'dark' | 'light' | 'system';
 
@@ -219,6 +219,149 @@ export interface ExportConfig {
   shrinkageCompensationPct: number;
 }
 
+export type MoldHousingShape = 'round_cylinder' | 'rounded_rect' | 'single_die_cup';
+export type MoldSizingMode = 'auto_fit' | 'manual';
+export type MoldKeyPreset = 'pro_sop' | 'v2_asymmetric' | 'tapered_dimples' | 'four_corner' | 'none';
+export type MoldTapeFaceMode = 'highest' | 'lowest' | 'flattest';
+export type MoldEmbossStyle = 'emboss' | 'deboss';
+export type MoldPreviewStage = 'base_pour' | 'cap_pour' | 'print_bed';
+export type PressurePotPreset = 'none' | 'pot_2_5_gal' | 'pot_5_gal' | 'custom';
+
+export interface MoldDiePlacementOverride {
+  xMm: number;
+  yMm: number;
+  rotationDeg: number;
+}
+
+export interface MoldFrameConfig {
+  includeInBatchExport: boolean;
+  includeTapeGuideSvg: boolean;
+  housingShape: MoldHousingShape;
+  sizingMode: MoldSizingMode;
+  singleDieTargetId: string | null;
+  manualOuterDiameterMm: number;
+  manualRectWidthMm: number;
+  manualRectDepthMm: number;
+  rectCornerRadiusMm: number;
+  manualTotalHeightMm: number;
+  wallThicknessMm: number;
+  minInterDieWallMm: number;
+  minOuterWallMm: number;
+  baseOverpourMm: number;
+  capThicknessMm: number;
+  pushHeadroomMm: number;
+  enableLockRing: boolean;
+  lockRingWidthMm: number;
+  lockRingHeightMm: number;
+  keyPreset: MoldKeyPreset;
+  keyProtrusionMm: number;
+  keyDepthMm: number;
+  keyTaperDeg: number;
+  enableResinReliefVents: boolean;
+  enableAlignmentIndex: boolean;
+  tapeFaceMode: MoldTapeFaceMode;
+  standCoinsOnEdge: boolean;
+  diePlacements: Record<string, MoldDiePlacementOverride>;
+  enableOuterSvg: boolean;
+  outerSvgId: string;
+  outerSvgCount: 0 | 1 | 2 | 4;
+  outerSvgStyle: MoldEmbossStyle;
+  outerSvgReliefMm: number;
+  outerSvgHeightMm: number;
+  enableOuterLabel: boolean;
+  outerLabelText: string;
+  outerLabelStyle: MoldEmbossStyle;
+  enableOuterPourRings: boolean;
+  siliconeDensityGPerMl: number;
+  pressurePotPreset: PressurePotPreset;
+  customPotDiameterMm: number;
+}
+
+export interface MoldKeyFootprint {
+  id: string;
+  label: string;
+  polygon2D: Vec2[];
+  anchorAngleDeg: number;
+  maxProtrusionMm: number;
+}
+
+export interface PlacedMoldDie {
+  dieId: string;
+  kind: DieKind;
+  shortTag: string;
+  restingFaceLabel: string;
+  /** Column-major 4x4 transform mapping die local CAD coords -> seated on Z=0 at origin (before xMm/yMm/rotationDeg) */
+  seatingMat4: Mat4;
+  /** Exact 2D convex hull in seated local XY (centered around origin) */
+  localHull2D: Vec2[];
+  /** Transformed 2D convex hull at placed (xMm, yMm, rotationDeg) */
+  worldHull2D: Vec2[];
+  xMm: number;
+  yMm: number;
+  rotationDeg: number;
+  seatedHeightMm: number;
+  boundingRadiusMm: number;
+  volumeMm3: number;
+  minInterDieGapMm: number;
+  minOuterWallGapMm: number;
+  minKeyGapMm: number;
+  status: 'ok' | 'tight' | 'collision';
+  collidingWith: string[];
+}
+
+export interface MoldSiliconeEstimate {
+  baseMl: number;
+  baseG: number;
+  capMl: number;
+  capG: number;
+  totalMl: number;
+  totalG: number;
+  partAG: number;
+  partBG: number;
+  totalDiceVolumeMm3: number;
+  lockFeatureVolumeMm3: number;
+}
+
+export interface MoldPressurePotCheck {
+  enabled: boolean;
+  preset: PressurePotPreset;
+  potDiameterMm: number;
+  frameFootprintMm: number;
+  fits: boolean;
+  marginMm: number;
+}
+
+export interface MoldLayoutSolution {
+  housingShape: MoldHousingShape;
+  outerDiameterMm: number;
+  innerDiameterMm: number;
+  outerWidthMm: number;
+  outerDepthMm: number;
+  innerWidthMm: number;
+  innerDepthMm: number;
+  cornerRadiusMm: number;
+  wallThicknessMm: number;
+  lockRingInnerDiameterMm: number;
+  totalHeightMm: number;
+  tallestDieMm: number;
+  basePourHeightMm: number;
+  capThicknessMm: number;
+  placedDice: PlacedMoldDie[];
+  keyFootprints: MoldKeyFootprint[];
+  silicone: MoldSiliconeEstimate;
+  potCheck: MoldPressurePotCheck;
+  hasCollisions: boolean;
+  hasTightClearance: boolean;
+  minClearanceMm: number;
+}
+
+export interface GeneratedMoldFrameResult {
+  frameMesh: MeshBufferData;
+  layout: MoldLayoutSolution;
+  detail: MeshDetailLevel;
+  generationMs: number;
+}
+
 export interface DiceProjectState {
   version: 1;
   setName: string;
@@ -233,6 +376,7 @@ export interface DiceProjectState {
   blanks: BlankConfig;
   supports: SupportConfig;
   exportConfig: ExportConfig;
+  moldFrame: MoldFrameConfig;
   dice: Record<string, DieSettings>;
   uploadedFonts: Array<{ id: string; name: string; dataBase64: string }>;
   svgAssets: SvgAsset[];

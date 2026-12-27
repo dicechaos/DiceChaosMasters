@@ -1,9 +1,20 @@
 import { memo, useEffect, useMemo, useRef, type ComponentRef } from 'react';
 import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Grid, OrbitControls } from '@react-three/drei';
-import { AlertTriangle, CheckCircle2, Eye, Focus, Loader2, Maximize2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  Focus,
+  Loader2,
+  Maximize2,
+  RotateCcw,
+  RotateCw,
+  Shuffle,
+} from 'lucide-react';
 import * as THREE from 'three';
 import { computeCreaseNormalsBuffer } from '../engine/meshNormals';
+import { solveMoldLayout } from '../engine/mold/moldLayout';
 import {
   getDieInstanceLabel,
   getDieInstanceShortTag,
@@ -15,10 +26,12 @@ import type {
   FacePreviewInfo,
   GeneratedDieResult,
   MeshBufferData,
+  MoldPreviewStage,
   ResinPreviewPreset,
   Vec3,
   ViewportMode,
 } from '../types/dice';
+import { MoldViewportScene } from './MoldViewportScene';
 
 interface ResinMaterialSpec {
   id: ResinPreviewPreset;
@@ -153,11 +166,15 @@ function CameraController({
   resetSeq,
   viewportMode,
   trayCount,
+  moldSpanMm,
+  moldHeightMm,
   controlsRef,
 }: {
   resetSeq: number;
   viewportMode: ViewportMode;
   trayCount: number;
+  moldSpanMm: number;
+  moldHeightMm: number;
   controlsRef: React.RefObject<ComponentRef<typeof OrbitControls> | null>;
 }) {
   const { camera } = useThree();
@@ -169,13 +186,34 @@ function CameraController({
     const seqChanged = prevSeqRef.current !== resetSeq;
     const modeSwitchedToTray = prevModeRef.current !== viewportMode && viewportMode === 'tray';
     const modeSwitchedFromTray = prevModeRef.current === 'tray' && viewportMode !== 'tray';
+    const modeSwitchedToMold = prevModeRef.current !== viewportMode && viewportMode === 'mold';
+    const modeSwitchedFromMold = prevModeRef.current === 'mold' && viewportMode !== 'mold';
     const trayGrewSignificantly =
       viewportMode === 'tray' && Math.abs(prevCountRef.current - trayCount) >= 2;
     prevSeqRef.current = resetSeq;
     prevModeRef.current = viewportMode;
     prevCountRef.current = trayCount;
 
-    if (!seqChanged && !modeSwitchedToTray && !modeSwitchedFromTray && !trayGrewSignificantly) {
+    if (
+      !seqChanged &&
+      !modeSwitchedToTray &&
+      !modeSwitchedFromTray &&
+      !modeSwitchedToMold &&
+      !modeSwitchedFromMold &&
+      !trayGrewSignificantly
+    ) {
+      return;
+    }
+
+    if (viewportMode === 'mold') {
+      const span = Math.max(70, moldSpanMm);
+      camera.position.set(0, span * 1.15, span * 1.42);
+      if (controlsRef.current) {
+        controlsRef.current.target.set(0, moldHeightMm * 0.35, 0);
+        controlsRef.current.update();
+      } else {
+        camera.lookAt(0, moldHeightMm * 0.35, 0);
+      }
       return;
     }
 
@@ -194,7 +232,7 @@ function CameraController({
     } else {
       camera.lookAt(0, 0, 0);
     }
-  }, [resetSeq, viewportMode, trayCount, camera, controlsRef]);
+  }, [resetSeq, viewportMode, trayCount, moldSpanMm, moldHeightMm, camera, controlsRef]);
 
   return null;
 }
@@ -549,6 +587,13 @@ export function Viewport3D() {
   const trayResults = useDiceStore((s) => s.trayResults);
   const isGenerating = useDiceStore((s) => s.isGenerating);
   const generationError = useDiceStore((s) => s.generationError);
+  const moldPreviewStage = useDiceStore((s) => s.moldPreviewStage);
+  const moldShowDice = useDiceStore((s) => s.moldShowDice);
+  const moldShowSilicone = useDiceStore((s) => s.moldShowSilicone);
+  const moldSelectedDieId = useDiceStore((s) => s.moldSelectedDieId);
+  const moldResult = useDiceStore((s) => s.moldResult);
+  const isGeneratingMold = useDiceStore((s) => s.isGeneratingMold);
+  const moldError = useDiceStore((s) => s.moldError);
   const resinPreset = useDiceStore((s) => s.resinPreset);
   const resolvedTheme = useDiceStore((s) => s.resolvedTheme);
   const isFocusMode = useDiceStore((s) => s.isFocusMode);
@@ -563,9 +608,19 @@ export function Viewport3D() {
   const openDieContextMenu = useDiceStore((s) => s.openDieContextMenu);
   const openFaceContextMenu = useDiceStore((s) => s.openFaceContextMenu);
   const openAllFacesContextMenu = useDiceStore((s) => s.openAllFacesContextMenu);
+  const openMoldDieContextMenu = useDiceStore((s) => s.openMoldDieContextMenu);
+  const openMoldFrameContextMenu = useDiceStore((s) => s.openMoldFrameContextMenu);
+  const openMoldBedContextMenu = useDiceStore((s) => s.openMoldBedContextMenu);
+  const setMoldPreviewStage = useDiceStore((s) => s.setMoldPreviewStage);
+  const setMoldShowDice = useDiceStore((s) => s.setMoldShowDice);
+  const setMoldShowSilicone = useDiceStore((s) => s.setMoldShowSilicone);
+  const setMoldSelectedDieId = useDiceStore((s) => s.setMoldSelectedDieId);
+  const setMoldDiePlacement = useDiceStore((s) => s.setMoldDiePlacement);
+  const resetMoldDiePlacements = useDiceStore((s) => s.resetMoldDiePlacements);
 
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null);
   const rightPointerDownRef = useRef<{ x: number; y: number } | null>(null);
+  const moldMeshContextHandledAtRef = useRef(0);
   const faceStripRef = useRef<HTMLDivElement | null>(null);
 
   const isStationaryRightClick = (clientX: number, clientY: number): boolean => {
@@ -592,6 +647,64 @@ export function Viewport3D() {
   const numberedFaces = useMemo(
     () => sortFacesNaturally((activeResult?.faces ?? []).filter((f) => f.isNumbered)),
     [activeResult],
+  );
+
+  const moldDieVolumes = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [id, res] of Object.entries(trayResults)) {
+      if (res && res.masterMesh.volumeMm3 > 0) map[id] = res.masterMesh.volumeMm3;
+    }
+    if (activeResult && activeResult.masterMesh.volumeMm3 > 0) {
+      map[activeResult.dieId] = activeResult.masterMesh.volumeMm3;
+    }
+    return map;
+  }, [trayResults, activeResult]);
+
+  const liveMoldLayout = useMemo(
+    () => (project.viewportMode === 'mold' ? solveMoldLayout(project, moldDieVolumes) : null),
+    [project, moldDieVolumes],
+  );
+
+  const selectedMoldPlacedDie = useMemo(() => {
+    if (!liveMoldLayout || !moldSelectedDieId) return null;
+    return liveMoldLayout.placedDice.find((d) => d.dieId === moldSelectedDieId) ?? null;
+  }, [liveMoldLayout, moldSelectedDieId]);
+
+  const handleMoldMoveDie = useMemo(
+    () => (dieId: string, xMm: number, yMm: number, rotationDeg: number, commit: boolean) => {
+      setMoldDiePlacement(dieId, { xMm, yMm, rotationDeg }, commit);
+    },
+    [setMoldDiePlacement],
+  );
+
+  const handleMoldContextMenuDie = useMemo(
+    () => (dieId: string, cx: number, cy: number) => {
+      moldMeshContextHandledAtRef.current = performance.now();
+      if (isStationaryRightClick(cx, cy)) {
+        openMoldDieContextMenu(dieId, cx, cy, false);
+      }
+    },
+    [openMoldDieContextMenu],
+  );
+
+  const handleMoldContextMenuFrame = useMemo(
+    () => (cx: number, cy: number) => {
+      moldMeshContextHandledAtRef.current = performance.now();
+      if (isStationaryRightClick(cx, cy)) {
+        openMoldFrameContextMenu(cx, cy, false);
+      }
+    },
+    [openMoldFrameContextMenu],
+  );
+
+  const handleMoldContextMenuBed = useMemo(
+    () => (cx: number, cy: number) => {
+      moldMeshContextHandledAtRef.current = performance.now();
+      if (isStationaryRightClick(cx, cy)) {
+        openMoldBedContextMenu(cx, cy, false);
+      }
+    },
+    [openMoldBedContextMenu],
   );
 
   // Fallback for horizontal scroll-fade hints when scroll-driven animations are unsupported
@@ -636,20 +749,22 @@ export function Viewport3D() {
         : 'single';
 
   const floorY =
-    project.viewportMode === 'supports'
+    project.viewportMode === 'supports' ||
+    project.viewportMode === 'tray' ||
+    project.viewportMode === 'mold'
       ? 0
-      : project.viewportMode === 'tray'
-        ? 0
-        : (activeResult?.masterMesh.boundsMin[2] ?? -10) - 0.5;
+      : (activeResult?.masterMesh.boundsMin[2] ?? -10) - 0.5;
 
   // Re-bake ContactShadows only after geometry settles (avoiding WebGL target thrash during slider drags)
   const stableShadowKeyRef = useRef('init');
   const contactShadowKey = useMemo(() => {
-    if (isGenerating) {
+    if (isGenerating || (project.viewportMode === 'mold' && isGeneratingMold)) {
       return stableShadowKeyRef.current;
     }
     let nextKey: string;
-    if (project.viewportMode === 'tray') {
+    if (project.viewportMode === 'mold') {
+      nextKey = `mold:${resolvedTheme}:${moldPreviewStage}:${moldResult?.frameMesh.triangleCount ?? 0}:${moldShowDice ? 1 : 0}`;
+    } else if (project.viewportMode === 'tray') {
       const sig = dieOrder
         .filter((id) => Boolean(trayResults[id]))
         .map((id) => `${id}:${trayResults[id]!.masterMesh.triangleCount}`)
@@ -660,7 +775,19 @@ export function Viewport3D() {
     }
     stableShadowKeyRef.current = nextKey;
     return nextKey;
-  }, [project.viewportMode, resolvedTheme, isGenerating, dieOrder, trayResults, activeResult, floorY]);
+  }, [
+    project.viewportMode,
+    resolvedTheme,
+    isGenerating,
+    isGeneratingMold,
+    moldPreviewStage,
+    moldResult,
+    moldShowDice,
+    dieOrder,
+    trayResults,
+    activeResult,
+    floorY,
+  ]);
 
   const handleTraySelectDie = useMemo(
     () => (id: string, opts: { toggle: boolean; range: boolean }) => selectDie(id, opts),
@@ -682,7 +809,106 @@ export function Viewport3D() {
   return (
     <main className="viewport-pane" aria-label="Interactive 3D Die Viewport">
       <div className="viewport-top-overlay">
-        {isGroupMode ? (
+        {project.viewportMode === 'mold' ? (
+          <div className="mold-stage-bar" role="toolbar" aria-label="Mold preview stage and controls">
+            <div className="theme-segment" role="group" aria-label="Mold pour stage">
+              {(
+                [
+                  ['base_pour', '1. Base Pour'],
+                  ['cap_pour', '2. Flip & Cap'],
+                  ['print_bed', '3. Print Bed'],
+                ] as Array<[MoldPreviewStage, string]>
+              ).map(([st, label]) => (
+                <button
+                  key={st}
+                  type="button"
+                  className="btn btn-compact"
+                  aria-pressed={moldPreviewStage === st}
+                  onClick={() => setMoldPreviewStage(st)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {moldPreviewStage !== 'print_bed' && (
+              <div className="header-group">
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  aria-pressed={moldShowDice}
+                  onClick={() => setMoldShowDice(!moldShowDice)}
+                  title="Show or hide dice masters inside the mold"
+                >
+                  Dice
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  aria-pressed={moldShowSilicone}
+                  onClick={() => setMoldShowSilicone(!moldShowSilicone)}
+                  title="Show or hide translucent silicone pour volume"
+                >
+                  Silicone
+                </button>
+              </div>
+            )}
+
+            {moldPreviewStage === 'base_pour' && (
+              <div className="header-group">
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  onClick={resetMoldDiePlacements}
+                  title="Auto-pack dice cleanly inside the mold cavity"
+                >
+                  <Shuffle size={12} aria-hidden="true" />
+                  Auto-Pack
+                </button>
+                {selectedMoldPlacedDie && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-compact"
+                      onClick={() =>
+                        setMoldDiePlacement(
+                          selectedMoldPlacedDie.dieId,
+                          {
+                            xMm: selectedMoldPlacedDie.xMm,
+                            yMm: selectedMoldPlacedDie.yMm,
+                            rotationDeg: (selectedMoldPlacedDie.rotationDeg - 15 + 360) % 360,
+                          },
+                          true,
+                        )
+                      }
+                      title={`Rotate ${selectedMoldPlacedDie.shortTag} -15°`}
+                    >
+                      <RotateCcw size={11} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-compact"
+                      onClick={() =>
+                        setMoldDiePlacement(
+                          selectedMoldPlacedDie.dieId,
+                          {
+                            xMm: selectedMoldPlacedDie.xMm,
+                            yMm: selectedMoldPlacedDie.yMm,
+                            rotationDeg: (selectedMoldPlacedDie.rotationDeg + 15) % 360,
+                          },
+                          true,
+                        )
+                      }
+                      title={`Rotate ${selectedMoldPlacedDie.shortTag} +15°`}
+                    >
+                      <RotateCw size={11} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        ) : isGroupMode ? (
           <div className="face-strip-wrap" role="group" aria-label="Selected Dice Group">
             <span className="face-strip-label">Group ({selectedDice.length})</span>
             <div
@@ -825,7 +1051,7 @@ export function Viewport3D() {
         )}
 
         <div className="viewport-quick-tools">
-          {isGenerating && (
+          {(isGenerating || (project.viewportMode === 'mold' && isGeneratingMold)) && (
             <div className="generating-pill" aria-live="polite">
               <Loader2 size={12} className="spin" aria-hidden="true" />
               <span className="quick-tool-label">Building…</span>
@@ -901,6 +1127,13 @@ export function Viewport3D() {
         }}
         onContextMenu={(e) => {
           e.preventDefault();
+          if (
+            project.viewportMode === 'mold' &&
+            performance.now() - moldMeshContextHandledAtRef.current > 40 &&
+            isStationaryRightClick(e.clientX, e.clientY)
+          ) {
+            openMoldBedContextMenu(e.clientX, e.clientY, false);
+          }
         }}
       >
         <Canvas
@@ -918,10 +1151,36 @@ export function Viewport3D() {
             resetSeq={cameraResetSeq}
             viewportMode={project.viewportMode}
             trayCount={dieOrder.length}
+            moldSpanMm={
+              liveMoldLayout
+                ? Math.max(liveMoldLayout.outerDiameterMm, liveMoldLayout.outerWidthMm, liveMoldLayout.outerDepthMm)
+                : 120
+            }
+            moldHeightMm={liveMoldLayout?.totalHeightMm ?? 65.5}
             controlsRef={controlsRef}
           />
 
-          {project.viewportMode === 'tray' ? (
+          {project.viewportMode === 'mold' && liveMoldLayout ? (
+            <MoldViewportScene
+              moldResult={moldResult}
+              layout={liveMoldLayout}
+              moldConfig={project.moldFrame}
+              stage={moldPreviewStage}
+              showDice={moldShowDice}
+              showSilicone={moldShowSilicone}
+              selectedDieId={moldSelectedDieId}
+              trayResults={trayResults}
+              resinColor={resin.color}
+              resinRoughness={resin.roughness}
+              resinMetalness={resin.metalness}
+              controlsRef={controlsRef}
+              onSelectDie={setMoldSelectedDieId}
+              onMoveDie={handleMoldMoveDie}
+              onContextMenuDie={handleMoldContextMenuDie}
+              onContextMenuFrame={handleMoldContextMenuFrame}
+              onContextMenuBed={handleMoldContextMenuBed}
+            />
+          ) : project.viewportMode === 'tray' ? (
             <TrayScene
               results={trayResults}
               dieOrder={dieOrder}
@@ -979,7 +1238,75 @@ export function Viewport3D() {
         </Canvas>
       </div>
 
-      {isGroupMode ? (
+      {project.viewportMode === 'mold' && liveMoldLayout ? (
+        <section className="caliper-hud" aria-label="Mold Frame Caliper and Silicone Recipe Readout">
+          <div className="caliper-grid">
+            <div>
+              <span className="hud-metric-label">Frame</span>
+              <span className="hud-metric-value">
+                {liveMoldLayout.housingShape === 'rounded_rect'
+                  ? `${liveMoldLayout.outerWidthMm.toFixed(0)}×${liveMoldLayout.outerDepthMm.toFixed(0)} × ${liveMoldLayout.totalHeightMm.toFixed(1)} mm`
+                  : `Ø${liveMoldLayout.outerDiameterMm.toFixed(0)} × ${liveMoldLayout.totalHeightMm.toFixed(1)} mm`}
+              </span>
+            </div>
+            <div>
+              <span className="hud-metric-label">Base Pour</span>
+              <span className="hud-metric-value" style={{ color: 'var(--brand-cyan)' }}>
+                {liveMoldLayout.silicone.baseMl.toFixed(0)} mL ({liveMoldLayout.silicone.baseG.toFixed(0)} g)
+              </span>
+            </div>
+            <div>
+              <span className="hud-metric-label">Cap Pour</span>
+              <span className="hud-metric-value">
+                {liveMoldLayout.silicone.capMl.toFixed(0)} mL ({liveMoldLayout.silicone.capG.toFixed(0)} g)
+              </span>
+            </div>
+            <div>
+              <span className="hud-metric-label">Min Wall</span>
+              <span className="hud-metric-value">
+                {liveMoldLayout.minClearanceMm.toFixed(1)} mm
+              </span>
+            </div>
+          </div>
+
+          <div className="hud-status-row">
+            {moldError ? (
+              <span className="status-badge warn">
+                <AlertTriangle size={14} aria-hidden="true" />
+                {moldError}
+              </span>
+            ) : liveMoldLayout.hasCollisions ? (
+              <span className="status-badge warn">
+                <AlertTriangle size={14} aria-hidden="true" />
+                Die collision — drag apart or Auto-Pack
+              </span>
+            ) : liveMoldLayout.potCheck.enabled && !liveMoldLayout.potCheck.fits ? (
+              <span className="status-badge warn">
+                <AlertTriangle size={14} aria-hidden="true" />
+                Exceeds Ø{liveMoldLayout.potCheck.potDiameterMm.toFixed(0)} mm pot
+              </span>
+            ) : liveMoldLayout.hasTightClearance ? (
+              <span className="status-badge warn">
+                <AlertTriangle size={14} aria-hidden="true" />
+                Tight silicone wall ({liveMoldLayout.minClearanceMm.toFixed(1)} mm)
+              </span>
+            ) : moldResult && moldResult.frameMesh.manifoldStatus === 'NoError' ? (
+              <span className="status-badge ok">
+                <CheckCircle2 size={14} aria-hidden="true" />
+                Watertight · {moldResult.frameMesh.triangleCount.toLocaleString()} tris
+                {liveMoldLayout.potCheck.enabled
+                  ? ` · Pot OK (+${liveMoldLayout.potCheck.marginMm.toFixed(0)} mm)`
+                  : ''}
+              </span>
+            ) : (
+              <span className="status-badge ok">
+                <CheckCircle2 size={14} aria-hidden="true" />
+                {isGeneratingMold ? 'Building mold frame…' : 'Layout clear'}
+              </span>
+            )}
+          </div>
+        </section>
+      ) : isGroupMode ? (
         (() => {
           const masterSizes = selectedDice.map((k) => project.dice[k].sizeMm);
           const minMaster = Math.min(...masterSizes);

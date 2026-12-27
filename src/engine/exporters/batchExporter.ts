@@ -3,8 +3,11 @@ import type {
   DiceProjectState,
   DieSettings,
   ExportFileEntry,
+  MoldLayoutSolution,
 } from '../../types/dice';
 import { generateExportPair, resolveDieTypography } from '../generator';
+import { generateMoldFrameGeometry } from '../mold/moldFrameGenerator';
+import { generateTapePlacementGuideSvg } from '../mold/tapeGuideSvg';
 import {
   getDieInstanceLabel,
   getDieInstanceShortTag,
@@ -251,6 +254,47 @@ export async function exportSingleDieFiles(
   };
 }
 
+export async function exportMoldFrameFiles(
+  project: DiceProjectState,
+  font: Font | null,
+  dieVolumeMap?: Record<string, number>,
+): Promise<{
+  files: ExportFileEntry[];
+  layout: MoldLayoutSolution;
+}> {
+  const slug = sanitizeSlug(project.setName);
+  const res = await generateMoldFrameGeometry(project, font, {
+    detail: 'full',
+    dieVolumeMap,
+  });
+  const files: ExportFileEntry[] = [];
+  const wantStl =
+    project.exportConfig.exportStl ||
+    (!project.exportConfig.export3mf && !project.moldFrame.includeTapeGuideSvg);
+  const want3mf = project.exportConfig.export3mf;
+
+  if (wantStl) {
+    files.push({
+      relativePath: `MoldFrame/${slug}_MoldFrame.stl`,
+      bytes: encodeBinaryStl(res.frameMesh, `${slug} Mold Frame`),
+    });
+  }
+  if (want3mf) {
+    files.push({
+      relativePath: `MoldFrame/${slug}_MoldFrame.3mf`,
+      bytes: await encodeThreeMf(res.frameMesh, `${slug}_MoldFrame`),
+    });
+  }
+  if (project.moldFrame.includeTapeGuideSvg) {
+    const svgText = generateTapePlacementGuideSvg(project, res.layout);
+    files.push({
+      relativePath: `MoldFrame/${slug}_Tape_Placement_Guide.svg`,
+      bytes: new TextEncoder().encode(svgText),
+    });
+  }
+  return { files, layout: res.layout };
+}
+
 export async function buildBatchExportFiles(
   project: DiceProjectState,
   fontOrMap: Font | Record<string, Font>,
@@ -272,7 +316,8 @@ export async function buildBatchExportFiles(
         project.typography.activeFontId;
 
   const plans = buildExportDiePlans(project, targetDice);
-  const totalSteps = plans.length + 1;
+  const includeMold = Boolean(project.moldFrame?.includeInBatchExport);
+  const totalSteps = plans.length + (includeMold ? 2 : 1);
   let currentStep = 0;
 
   const files: ExportFileEntry[] = [];
@@ -304,6 +349,19 @@ export async function buildBatchExportFiles(
     if (single.hasBreach) breachedDice.push(plan.shortTag);
   }
 
+  let moldLayout: MoldLayoutSolution | null = null;
+  if (includeMold) {
+    currentStep++;
+    onProgress?.({
+      currentStep,
+      totalSteps,
+      label: 'Building Push-Through Mold Frame & 1:1 Tape Guide…',
+    });
+    const moldRes = await exportMoldFrameFiles(project, fallbackFont);
+    files.push(...moldRes.files);
+    moldLayout = moldRes.layout;
+  }
+
   currentStep++;
   onProgress?.({
     currentStep,
@@ -311,7 +369,7 @@ export async function buildBatchExportFiles(
     label: 'Writing Caliper Specs & packaging...',
   });
 
-  const specMarkdown = generateCaliperSpecSheet(project, fallbackFontName, specRows);
+  const specMarkdown = generateCaliperSpecSheet(project, fallbackFontName, specRows, moldLayout);
   if (project.exportConfig.exportSpecSheet) {
     files.push({
       relativePath: 'Caliper_Specs.md',

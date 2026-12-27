@@ -17,7 +17,7 @@ const SHORTCUTS: Array<{ label: string; keys: string }> = [
   { label: 'Save .dcproj As…', keys: 'Ctrl + Shift + S' },
   { label: 'Open .dcproj archive', keys: 'Ctrl + O' },
   { label: 'Open Batch Export modal', keys: 'Ctrl + E' },
-  { label: 'Single / Tray / X-Ray / Supports', keys: '1 / 2 / 3 / 4' },
+  { label: 'Single / Tray / X-Ray / Supports / Mold', keys: '1 / 2 / 3 / 4 / 5' },
   { label: 'Fit & Reset 3D Camera', keys: 'F' },
   { label: 'Toggle Focus Mode (hide rails)', keys: '\\' },
   { label: 'Shortcuts & Dice Chaos Suite', keys: '? or F1' },

@@ -1,6 +1,10 @@
 import JSZip from 'jszip';
 import type { DiceProjectState } from '../../types/dice';
-import { getProjectDieOrder, normalizeSelectedDice } from '../presets';
+import {
+  createDefaultMoldFrameConfig,
+  getProjectDieOrder,
+  normalizeSelectedDice,
+} from '../presets';
 
 export function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -107,5 +111,31 @@ export async function unpackProjectArchive(bytes: Uint8Array): Promise<DiceProje
     parsed.activeDie = 'd20' in parsed.dice ? 'd20' : (dieOrder[0] ?? 'd20');
   }
   parsed.selectedDice = normalizeSelectedDice(parsed.selectedDice, parsed.activeDie, dieOrder);
+  const fallbackSvgId = parsed.svgAssets?.[0]?.id ?? parsed.typography.highFaceSvgId;
+  const defaultMold = createDefaultMoldFrameConfig(fallbackSvgId);
+  const rawMold = parsed.moldFrame;
+  const validPlacements: DiceProjectState['moldFrame']['diePlacements'] = {};
+  if (rawMold?.diePlacements && typeof rawMold.diePlacements === 'object') {
+    for (const [k, v] of Object.entries(rawMold.diePlacements)) {
+      if (
+        k in parsed.dice &&
+        v &&
+        Number.isFinite(v.xMm) &&
+        Number.isFinite(v.yMm) &&
+        Number.isFinite(v.rotationDeg)
+      ) {
+        validPlacements[k] = {
+          xMm: v.xMm,
+          yMm: v.yMm,
+          rotationDeg: v.rotationDeg,
+        };
+      }
+    }
+  }
+  parsed.moldFrame = {
+    ...defaultMold,
+    ...(rawMold ?? {}),
+    diePlacements: validPlacements,
+  };
   return parsed;
 }

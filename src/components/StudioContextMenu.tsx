@@ -9,6 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { hasDieCustomOverrides } from '../engine/generator';
+import { solveMoldLayout } from '../engine/mold/moldLayout';
 import {
   getDieInstanceLabel,
   getProjectDieOrder,
@@ -19,14 +20,26 @@ import {
   useDiceStore,
   type StudioContextMenuTarget,
 } from '../store/useDiceStore';
-import type { DieSettings } from '../types/dice';
+import type {
+  DieSettings,
+  MoldHousingShape,
+  MoldKeyPreset,
+  MoldPreviewStage,
+  MoldTapeFaceMode,
+} from '../types/dice';
 
 type PopoverEl = HTMLDivElement & {
   showPopover?: (opts?: { source?: HTMLElement }) => void;
   hidePopover?: () => void;
 };
 
-type SubmenuId = 'emblem' | 'face-svg';
+type SubmenuId =
+  | 'emblem'
+  | 'face-svg'
+  | 'mold-shape'
+  | 'mold-preset'
+  | 'mold-stage'
+  | 'mold-tape-face';
 
 function showPopoverWithSource(pop: PopoverEl | null, source: HTMLElement | null): void {
   if (!pop || typeof pop.showPopover !== 'function') return;
@@ -155,6 +168,9 @@ function StudioContextMenuOpen({
   contextMenu: StudioContextMenuTarget;
 }) {
   const project = useDiceStore((s) => s.project);
+  const moldPreviewStage = useDiceStore((s) => s.moldPreviewStage);
+  const moldShowDice = useDiceStore((s) => s.moldShowDice);
+  const moldShowSilicone = useDiceStore((s) => s.moldShowSilicone);
   const selectDie = useDiceStore((s) => s.selectDie);
   const setViewportMode = useDiceStore((s) => s.setViewportMode);
   const updateDiceSettings = useDiceStore((s) => s.updateDiceSettings);
@@ -163,6 +179,15 @@ function StudioContextMenuOpen({
   const requestRemoveDice = useDiceStore((s) => s.requestRemoveDice);
   const updateFaceOverride = useDiceStore((s) => s.updateFaceOverride);
   const batchUpdateAllFaces = useDiceStore((s) => s.batchUpdateAllFaces);
+  const updateMoldFrame = useDiceStore((s) => s.updateMoldFrame);
+  const applyMoldKeyPreset = useDiceStore((s) => s.applyMoldKeyPreset);
+  const setMoldDiePlacement = useDiceStore((s) => s.setMoldDiePlacement);
+  const resetSingleMoldDiePlacement = useDiceStore((s) => s.resetSingleMoldDiePlacement);
+  const resetMoldDiePlacements = useDiceStore((s) => s.resetMoldDiePlacements);
+  const setMoldPreviewStage = useDiceStore((s) => s.setMoldPreviewStage);
+  const setMoldShowDice = useDiceStore((s) => s.setMoldShowDice);
+  const setMoldShowSilicone = useDiceStore((s) => s.setMoldShowSilicone);
+  const triggerCameraFit = useDiceStore((s) => s.triggerCameraFit);
   const openExportModalWithScope = useDiceStore((s) => s.openExportModalWithScope);
   const requestInspectorFocus = useDiceStore((s) => s.requestInspectorFocus);
   const closeContextMenu = useDiceStore((s) => s.closeContextMenu);
@@ -179,6 +204,31 @@ function StudioContextMenuOpen({
   const faceSvgTriggerRef = useRef<HTMLButtonElement | null>(null);
   const faceSvgSubmenuRef = useRef<PopoverEl | null>(null);
   const faceSvgMenuRef = useRef<HTMLDivElement | null>(null);
+  const extraSubTriggersRef = useRef<Partial<Record<SubmenuId, HTMLButtonElement | null>>>({});
+  const extraSubPopoversRef = useRef<Partial<Record<SubmenuId, PopoverEl | null>>>({});
+  const extraSubListsRef = useRef<Partial<Record<SubmenuId, HTMLDivElement | null>>>({});
+
+  const getSubmenuEls = useCallback((which: SubmenuId) => {
+    if (which === 'emblem') {
+      return {
+        trigger: emblemTriggerRef.current,
+        pop: emblemSubmenuRef.current,
+        list: emblemMenuRef.current,
+      };
+    }
+    if (which === 'face-svg') {
+      return {
+        trigger: faceSvgTriggerRef.current,
+        pop: faceSvgSubmenuRef.current,
+        list: faceSvgMenuRef.current,
+      };
+    }
+    return {
+      trigger: extraSubTriggersRef.current[which] ?? null,
+      pop: extraSubPopoversRef.current[which] ?? null,
+      list: extraSubListsRef.current[which] ?? null,
+    };
+  }, []);
 
   const invokerRef = useRef<HTMLElement | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -204,29 +254,33 @@ function StudioContextMenuOpen({
     }
   }, []);
 
+  const ALL_SUBMENUS: SubmenuId[] = useMemo(
+    () => ['emblem', 'face-svg', 'mold-shape', 'mold-preset', 'mold-stage', 'mold-tape-face'],
+    [],
+  );
+
   const hideSubmenu = useCallback(
     (which?: SubmenuId) => {
       clearPreviewTimer();
-      if (!which || which === 'emblem') {
-        hidePopoverSafe(emblemSubmenuRef.current);
-      }
-      if (!which || which === 'face-svg') {
-        hidePopoverSafe(faceSvgSubmenuRef.current);
+      for (const id of ALL_SUBMENUS) {
+        if (!which || id === which) {
+          hidePopoverSafe(getSubmenuEls(id).pop);
+        }
       }
       setOpenSubmenu((cur) => (!which || cur === which ? null : cur));
     },
-    [clearPreviewTimer],
+    [ALL_SUBMENUS, clearPreviewTimer, getSubmenuEls],
   );
 
   const openSubmenuFor = useCallback(
     (which: SubmenuId, focusFirstItem: boolean) => {
       clearPreviewTimer();
-      const trigger = which === 'emblem' ? emblemTriggerRef.current : faceSvgTriggerRef.current;
-      const subPop = which === 'emblem' ? emblemSubmenuRef.current : faceSvgSubmenuRef.current;
-      const subMenu = which === 'emblem' ? emblemMenuRef.current : faceSvgMenuRef.current;
+      const { trigger, pop: subPop, list: subMenu } = getSubmenuEls(which);
       if (!trigger || !subPop) return;
 
-      hidePopoverSafe(which === 'emblem' ? faceSvgSubmenuRef.current : emblemSubmenuRef.current);
+      for (const id of ALL_SUBMENUS) {
+        if (id !== which) hidePopoverSafe(getSubmenuEls(id).pop);
+      }
 
       if (supportsAnchorArea && !supportsImplicitSource) {
         const anchorToken = `--dcm-ctx-sub-${which}`;
@@ -251,7 +305,14 @@ function StudioContextMenuOpen({
         });
       }
     },
-    [clearPreviewTimer, supportsAnchorArea, supportsImplicitSource, supportsNativePopover],
+    [
+      ALL_SUBMENUS,
+      clearPreviewTimer,
+      getSubmenuEls,
+      supportsAnchorArea,
+      supportsImplicitSource,
+      supportsNativePopover,
+    ],
   );
 
   const closeMenu = useCallback(
@@ -362,23 +423,18 @@ function StudioContextMenuOpen({
 
   // Sync submenu aria-expanded and cleanup when submenu toggles natively
   useEffect(() => {
-    const subs: Array<{ id: SubmenuId; el: PopoverEl | null }> = [
-      { id: 'emblem', el: emblemSubmenuRef.current },
-      { id: 'face-svg', el: faceSvgSubmenuRef.current },
-    ];
     const cleanups: Array<() => void> = [];
-    for (const entry of subs) {
-      const subEl = entry.el;
+    for (const id of ALL_SUBMENUS) {
+      const subEl = getSubmenuEls(id).pop;
       if (!subEl) continue;
       const handler = (ev: Event) => {
         const nextState = (ev as ToggleEvent).newState;
         if (nextState === 'closed') {
-          setOpenSubmenu((cur) => (cur === entry.id ? null : cur));
+          setOpenSubmenu((cur) => (cur === id ? null : cur));
         } else if (nextState === 'open') {
-          setOpenSubmenu(entry.id);
+          setOpenSubmenu(id);
           if (!supportsAnchorArea) {
-            const trig =
-              entry.id === 'emblem' ? emblemTriggerRef.current : faceSvgTriggerRef.current;
+            const trig = getSubmenuEls(id).trigger;
             if (trig) positionSubmenuBesideTrigger(subEl, trig);
           }
         }
@@ -387,7 +443,7 @@ function StudioContextMenuOpen({
       cleanups.push(() => subEl.removeEventListener('toggle', handler));
     }
     return () => cleanups.forEach((fn) => fn());
-  }, [contextMenu, supportsAnchorArea]);
+  }, [ALL_SUBMENUS, contextMenu, getSubmenuEls, supportsAnchorArea]);
 
   // Populate fallback roles on [focusgroup~="menu"] when native focusgroup is unsupported
   useEffect(() => {
@@ -460,8 +516,7 @@ function StudioContextMenuOpen({
       e.stopPropagation();
       if (level !== 'root') {
         hideSubmenu(level);
-        const trig = level === 'emblem' ? emblemTriggerRef.current : faceSvgTriggerRef.current;
-        trig?.focus({ preventScroll: true });
+        getSubmenuEls(level).trigger?.focus({ preventScroll: true });
       } else {
         closeMenu(false);
       }
@@ -472,24 +527,19 @@ function StudioContextMenuOpen({
       e.preventDefault();
       e.stopPropagation();
       hideSubmenu(level);
-      const trig = level === 'emblem' ? emblemTriggerRef.current : faceSvgTriggerRef.current;
-      trig?.focus({ preventScroll: true });
+      getSubmenuEls(level).trigger?.focus({ preventScroll: true });
       return;
     }
 
     if (e.key === 'ArrowRight' && level === 'root') {
       const active = document.activeElement;
-      if (active === emblemTriggerRef.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        openSubmenuFor('emblem', true);
-        return;
-      }
-      if (active === faceSvgTriggerRef.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        openSubmenuFor('face-svg', true);
-        return;
+      for (const subId of ALL_SUBMENUS) {
+        if (active && active === getSubmenuEls(subId).trigger) {
+          e.preventDefault();
+          e.stopPropagation();
+          openSubmenuFor(subId, true);
+          return;
+        }
       }
     }
 
@@ -1321,6 +1371,573 @@ function StudioContextMenuOpen({
     );
   };
 
+  const moldLayout = useMemo(() => {
+    if (
+      contextMenu.kind === 'mold-die' ||
+      contextMenu.kind === 'mold-frame' ||
+      contextMenu.kind === 'mold-bed'
+    ) {
+      return solveMoldLayout(project);
+    }
+    return null;
+  }, [contextMenu.kind, project]);
+
+  const renderRadioSubmenu = <T extends string>(
+    id: SubmenuId,
+    label: string,
+    ariaLabel: string,
+    currentValue: T,
+    options: Array<{ value: T; label: string; hint?: string }>,
+    onSelect: (val: T) => void,
+  ) => {
+    const domId = `dcm-ctx-${id}-submenu`;
+    return (
+      <>
+        <button
+          ref={(el) => {
+            extraSubTriggersRef.current[id] = el;
+          }}
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={openSubmenu === id}
+          onPointerMove={(e) => handleItemPointerMove(e, id)}
+          onPointerLeave={(e) => {
+            clearPreviewTimer();
+            const pop = extraSubPopoversRef.current[id];
+            if (pop) startSafeTriangleBridge(pop, e.clientX, e.clientY);
+          }}
+          onClick={() => {
+            if (supportsCommandInvoker) return;
+            if (openSubmenu === id) hideSubmenu(id);
+            else openSubmenuFor(id, false);
+          }}
+          {...({
+            commandfor: domId,
+            command: 'toggle-popover',
+          } as Record<string, string>)}
+        >
+          <span>{label}</span>
+          <span className="hint" aria-hidden="true">
+            ›
+          </span>
+        </button>
+
+        <div
+          ref={(el) => {
+            extraSubPopoversRef.current[id] = el;
+          }}
+          id={domId}
+          className={`studio-context-popover studio-submenu-popover ${
+            !supportsNativePopover && openSubmenu === id ? 'fallback-open' : ''
+          }`}
+          {...(supportsNativePopover ? ({ popover: 'auto' } as Record<string, string>) : {})}
+        >
+          <div
+            ref={(el) => {
+              extraSubListsRef.current[id] = el;
+            }}
+            className="studio-menu-list"
+            aria-label={ariaLabel}
+            onKeyDown={(e) => handleMenuKeyDown(e, id)}
+            {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
+          >
+            <div role="group" aria-label={ariaLabel}>
+              {options.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={currentValue === opt.value}
+                  onPointerMove={(e) => handleItemPointerMove(e)}
+                  onClick={(e) => {
+                    onSelect(opt.value);
+                    closeMenu(e.detail > 0);
+                  }}
+                >
+                  <span>{opt.label}</span>
+                  {opt.hint && (
+                    <span className="hint" aria-hidden="true">
+                      {opt.hint}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  };
+
+  const renderMoldDieMenu = (menu: Extract<StudioContextMenuTarget, { kind: 'mold-die' }>) => {
+    const die = project.dice[menu.dieId];
+    const placed = moldLayout?.placedDice.find((d) => d.dieId === menu.dieId);
+    if (!die || !placed) return null;
+
+    const dieLabel = getDieInstanceLabel(die, project);
+    const hasManualOverride = Boolean(project.moldFrame.diePlacements[die.id]);
+    const rotRounded = Math.round(placed.rotationDeg);
+
+    const rotateBy = (delta: number, fromPointer: boolean) => {
+      setMoldDiePlacement(
+        die.id,
+        {
+          xMm: placed.xMm,
+          yMm: placed.yMm,
+          rotationDeg: (placed.rotationDeg + delta + 360) % 360,
+        },
+        true,
+      );
+      closeMenu(fromPointer);
+    };
+
+    return (
+      <>
+        <div className="studio-menu-header" aria-hidden="true">
+          <span className="studio-menu-title">{dieLabel}</span>
+          <span className="studio-menu-badge">
+            Face {placed.restingFaceLabel} ↓ · {rotRounded}°
+          </span>
+        </div>
+
+        <div
+          ref={rootMenuRef}
+          tabIndex={-1}
+          className="studio-menu-list"
+          aria-label={`${dieLabel} mold layout actions`}
+          onKeyDown={(e) => handleMenuKeyDown(e, 'root')}
+          {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
+        >
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => rotateBy(15, e.detail > 0)}
+          >
+            <span>Rotate +15°</span>
+            <span className="hint" aria-hidden="true">
+              {(rotRounded + 15) % 360}°
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => rotateBy(-15, e.detail > 0)}
+          >
+            <span>Rotate −15°</span>
+            <span className="hint" aria-hidden="true">
+              {(rotRounded + 345) % 360}°
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => rotateBy(90, e.detail > 0)}
+          >
+            <span>Rotate +90°</span>
+            <span className="hint" aria-hidden="true">
+              {(rotRounded + 90) % 360}°
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={Math.abs(placed.rotationDeg) < 0.5}
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              setMoldDiePlacement(
+                die.id,
+                { xMm: placed.xMm, yMm: placed.yMm, rotationDeg: 0 },
+                true,
+              );
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Reset Rotation (0°)</span>
+          </button>
+
+          <hr />
+
+          <button
+            type="button"
+            disabled={Math.hypot(placed.xMm, placed.yMm) < 0.2}
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              setMoldDiePlacement(
+                die.id,
+                { xMm: 0, yMm: 0, rotationDeg: placed.rotationDeg },
+                true,
+              );
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Center at Origin (0, 0)</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!hasManualOverride}
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              resetSingleMoldDiePlacement(die.id);
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Reset Only This Die to Auto-Pack</span>
+          </button>
+
+          <hr />
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              updateMoldFrame({
+                housingShape: 'single_die_cup',
+                singleDieTargetId: die.id,
+              });
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Make Single-Die Mini-Mold for {dieLabel}</span>
+          </button>
+
+          {die.kind === 'd2' && (
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={project.moldFrame.standCoinsOnEdge}
+              onPointerMove={(e) => handleItemPointerMove(e)}
+              onClick={(e) => {
+                updateMoldFrame({ standCoinsOnEdge: !project.moldFrame.standCoinsOnEdge });
+                closeMenu(e.detail > 0);
+              }}
+            >
+              <span>Stand Coin Vertically on Edge</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={die.enabled}
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              updateDiceSettings([die.id], { enabled: !die.enabled });
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Include {dieLabel} in Mold &amp; Set</span>
+          </button>
+
+          <hr />
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              selectDie(die.id, { forceSingle: true });
+              setViewportMode('single');
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Inspect {dieLabel} in Single View</span>
+            <span className="hint" aria-hidden="true">
+              1
+            </span>
+          </button>
+        </div>
+      </>
+    );
+  };
+
+  const renderMoldFrameMenu = () => {
+    const mf = project.moldFrame;
+    const isRound = mf.housingShape === 'round_cylinder' || mf.housingShape === 'single_die_cup';
+    const dimBadge = moldLayout
+      ? isRound
+        ? `Ø${moldLayout.outerDiameterMm.toFixed(0)} × ${moldLayout.totalHeightMm.toFixed(1)} mm`
+        : `${moldLayout.outerWidthMm.toFixed(0)}×${moldLayout.outerDepthMm.toFixed(0)} × ${moldLayout.totalHeightMm.toFixed(1)} mm`
+      : 'Push-Through';
+
+    return (
+      <>
+        <div className="studio-menu-header" aria-hidden="true">
+          <span className="studio-menu-title">Mold Frame</span>
+          <span className="studio-menu-badge">{dimBadge}</span>
+        </div>
+
+        <div
+          ref={rootMenuRef}
+          tabIndex={-1}
+          className="studio-menu-list"
+          aria-label="Mold frame housing actions"
+          onKeyDown={(e) => handleMenuKeyDown(e, 'root')}
+          {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
+        >
+          {renderRadioSubmenu<MoldHousingShape>(
+            'mold-shape',
+            'Frame Style',
+            'Mold housing style',
+            mf.housingShape,
+            [
+              { value: 'round_cylinder', label: 'Round Cylinder (V2)' },
+              { value: 'rounded_rect', label: 'Rounded Rectangle Slab' },
+              { value: 'single_die_cup', label: 'Single-Die Mini-Mold Cup' },
+            ],
+            (val) => updateMoldFrame({ housingShape: val }),
+          )}
+
+          {renderRadioSubmenu<MoldKeyPreset>(
+            'mold-preset',
+            'Registration Preset',
+            'Cap registration preset',
+            mf.keyPreset,
+            [
+              { value: 'pro_sop', label: 'Pro Cap-Mold SOP (Smooth Domes)' },
+              { value: 'v2_asymmetric', label: 'V2 Classic (Chevron · Square · Wing)' },
+              { value: 'tapered_dimples', label: 'Tapered Dimples' },
+              { value: 'four_corner', label: '4-Corner Keys' },
+              { value: 'none', label: 'None (Max Cavity)' },
+            ],
+            (val) => applyMoldKeyPreset(val),
+          )}
+
+          <hr />
+
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={mf.sizingMode === 'auto_fit'}
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              updateMoldFrame({
+                sizingMode: mf.sizingMode === 'auto_fit' ? 'manual' : 'auto_fit',
+              });
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Auto-Fit to Active Dice Set</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={mf.enableLockRing}
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              updateMoldFrame({ enableLockRing: !mf.enableLockRing });
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>360° Continuous Lock-Ring</span>
+          </button>
+
+          {mf.enableLockRing && (
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={mf.enableResinReliefVents}
+              onPointerMove={(e) => handleItemPointerMove(e)}
+              onClick={(e) => {
+                updateMoldFrame({ enableResinReliefVents: !mf.enableResinReliefVents });
+                closeMenu(e.detail > 0);
+              }}
+            >
+              <span>Resin-Escape Relief Notches</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={mf.enableOuterSvg}
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              updateMoldFrame({ enableOuterSvg: !mf.enableOuterSvg });
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Outer-Wall SVG Branding</span>
+          </button>
+
+          <hr />
+
+          {renderRadioSubmenu<MoldPreviewStage>(
+            'mold-stage',
+            'Preview Stage',
+            'Mold preview stage',
+            moldPreviewStage,
+            [
+              { value: 'base_pour', label: '1. Base Pour (Tape Down)' },
+              { value: 'cap_pour', label: '2. Flip & Cap Pour' },
+              { value: 'print_bed', label: '3. Print Bed (Keys Down)' },
+            ],
+            (val) => setMoldPreviewStage(val),
+          )}
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              resetMoldDiePlacements();
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Auto-Pack All Dice</span>
+          </button>
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              triggerCameraFit();
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Fit Camera to Mold Frame</span>
+            <span className="hint" aria-hidden="true">
+              F
+            </span>
+          </button>
+
+          <hr />
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              closeMenu(e.detail > 0, true);
+              openExportModalWithScope('mold_only');
+            }}
+          >
+            <span>Export Mold Frame Only…</span>
+          </button>
+        </div>
+      </>
+    );
+  };
+
+  const renderMoldBedMenu = () => {
+    const mf = project.moldFrame;
+    const count = moldLayout?.placedDice.length ?? 0;
+    const wallStr = moldLayout ? `${moldLayout.minClearanceMm.toFixed(1)} mm Wall` : '';
+
+    return (
+      <>
+        <div className="studio-menu-header" aria-hidden="true">
+          <span className="studio-menu-title">Tape Bed</span>
+          <span className="studio-menu-badge">
+            {count} {count === 1 ? 'Die' : 'Dice'}
+            {wallStr ? ` · ${wallStr}` : ''}
+          </span>
+        </div>
+
+        <div
+          ref={rootMenuRef}
+          tabIndex={-1}
+          className="studio-menu-list"
+          aria-label="Mold tape bed actions"
+          onKeyDown={(e) => handleMenuKeyDown(e, 'root')}
+          {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
+        >
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              resetMoldDiePlacements();
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Auto-Pack All Dice</span>
+          </button>
+
+          {renderRadioSubmenu<MoldTapeFaceMode>(
+            'mold-tape-face',
+            'Tape-Side Face (Cap Seam)',
+            'Tape-side resting face',
+            mf.tapeFaceMode,
+            [
+              { value: 'highest', label: 'Highest Face (20 / 12 / 6)' },
+              { value: 'lowest', label: 'Lowest Face (1)' },
+              { value: 'flattest', label: 'Auto Flattest Face' },
+            ],
+            (val) => updateMoldFrame({ tapeFaceMode: val }),
+          )}
+
+          {renderRadioSubmenu<MoldPreviewStage>(
+            'mold-stage',
+            'Preview Stage',
+            'Mold preview stage',
+            moldPreviewStage,
+            [
+              { value: 'base_pour', label: '1. Base Pour (Tape Down)' },
+              { value: 'cap_pour', label: '2. Flip & Cap Pour' },
+              { value: 'print_bed', label: '3. Print Bed (Keys Down)' },
+            ],
+            (val) => setMoldPreviewStage(val),
+          )}
+
+          <hr />
+
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={moldShowDice}
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              setMoldShowDice(!moldShowDice);
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Show Dice Masters</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={moldShowSilicone}
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              setMoldShowSilicone(!moldShowSilicone);
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Show Translucent Silicone</span>
+          </button>
+
+          <hr />
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              triggerCameraFit();
+              closeMenu(e.detail > 0);
+            }}
+          >
+            <span>Fit &amp; Reset Camera</span>
+            <span className="hint" aria-hidden="true">
+              F
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onPointerMove={(e) => handleItemPointerMove(e)}
+            onClick={(e) => {
+              closeMenu(e.detail > 0, true);
+              openExportModalWithScope('mold_only');
+            }}
+          >
+            <span>Export Mold Frame Only…</span>
+          </button>
+        </div>
+      </>
+    );
+  };
+
   return (
     <>
       <span ref={anchorRef} className="studio-context-anchor" aria-hidden="true" />
@@ -1339,7 +1956,13 @@ function StudioContextMenuOpen({
             ? renderFaceMenu(contextMenu)
             : contextMenu?.kind === 'all-faces'
               ? renderAllFacesMenu(contextMenu)
-              : null}
+              : contextMenu?.kind === 'mold-die'
+                ? renderMoldDieMenu(contextMenu)
+                : contextMenu?.kind === 'mold-frame'
+                  ? renderMoldFrameMenu()
+                  : contextMenu?.kind === 'mold-bed'
+                    ? renderMoldBedMenu()
+                    : null}
       </div>
     </>
   );

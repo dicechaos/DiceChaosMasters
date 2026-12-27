@@ -12,6 +12,7 @@ import type {
   DieKind,
   DieSettings,
   FontEntry,
+  MoldFrameConfig,
   OddDieVariant,
   SetPresetId,
   SetTemplateId,
@@ -1091,6 +1092,54 @@ export function buildSetFromTemplate(
   };
 }
 
+export function createDefaultMoldFrameConfig(
+  defaultSvgId: string = DEFAULT_SVG_ASSETS[0].id,
+): MoldFrameConfig {
+  return {
+    includeInBatchExport: false,
+    includeTapeGuideSvg: true,
+    housingShape: 'round_cylinder',
+    sizingMode: 'auto_fit',
+    singleDieTargetId: null,
+    manualOuterDiameterMm: 120.0,
+    manualRectWidthMm: 130.0,
+    manualRectDepthMm: 96.0,
+    rectCornerRadiusMm: 16.0,
+    manualTotalHeightMm: 65.5,
+    wallThicknessMm: 4.5,
+    minInterDieWallMm: 6.0,
+    minOuterWallMm: 7.0,
+    baseOverpourMm: 10.0,
+    capThicknessMm: 11.0,
+    pushHeadroomMm: 6.0,
+    enableLockRing: true,
+    lockRingWidthMm: 4.0,
+    lockRingHeightMm: 6.5,
+    keyPreset: 'pro_sop',
+    keyProtrusionMm: 4.0,
+    keyDepthMm: 5.5,
+    keyTaperDeg: 45,
+    enableResinReliefVents: true,
+    enableAlignmentIndex: true,
+    tapeFaceMode: 'highest',
+    standCoinsOnEdge: false,
+    diePlacements: {},
+    enableOuterSvg: true,
+    outerSvgId: defaultSvgId,
+    outerSvgCount: 4,
+    outerSvgStyle: 'emboss',
+    outerSvgReliefMm: 1.4,
+    outerSvgHeightMm: 22.0,
+    enableOuterLabel: false,
+    outerLabelText: '',
+    outerLabelStyle: 'emboss',
+    enableOuterPourRings: true,
+    siliconeDensityGPerMl: 1.1,
+    pressurePotPreset: 'pot_2_5_gal',
+    customPotDiameterMm: 200.0,
+  };
+}
+
 export function createDefaultProjectState(presetId: SetPresetId = 'standard'): DiceProjectState {
   return {
     version: 1,
@@ -1132,6 +1181,7 @@ export function createDefaultProjectState(presetId: SetPresetId = 'standard'): D
       exportSpecSheet: true,
       shrinkageCompensationPct: 0.0,
     },
+    moldFrame: createDefaultMoldFrameConfig(DEFAULT_SVG_ASSETS[0].id),
     dice: {
       d2: createDefaultDieSettings('d2', presetId, 'd2'),
       d3: createDefaultDieSettings('d3', presetId, 'd3'),

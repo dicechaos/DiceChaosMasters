@@ -3,16 +3,20 @@ import type {
   DiceProjectState,
   ExportFileEntry,
   GeneratedDieResult,
+  GeneratedMoldFrameResult,
   MeshBufferData,
   MeshDetailLevel,
+  MoldLayoutSolution,
 } from '../types/dice';
 import {
+  exportMoldFrameFiles,
   exportSingleDieFiles,
   type SingleDieExportPlan,
 } from './exporters/batchExporter';
 import type { DieSpecRow } from './exporters/specSheetGenerator';
 import { generateDieGeometry } from './generator';
 import { computeCreaseNormalsBuffer } from './meshNormals';
+import { generateMoldFrameGeometry } from './mold/moldFrameGenerator';
 import { parseFontBuffer } from './typography/glyphBuilder';
 
 type WorkerRequest =
@@ -35,6 +39,23 @@ type WorkerRequest =
       fontId: string;
       fontBytes: ArrayBuffer | null;
       dieFontName: string;
+    }
+  | {
+      type: 'generateMoldFrame';
+      requestId: number;
+      project: DiceProjectState;
+      fontId: string;
+      fontBytes: ArrayBuffer | null;
+      detail: MeshDetailLevel;
+      dieVolumeMap?: Record<string, number>;
+    }
+  | {
+      type: 'exportMoldFrame';
+      requestId: number;
+      project: DiceProjectState;
+      fontId: string;
+      fontBytes: ArrayBuffer | null;
+      dieVolumeMap?: Record<string, number>;
     };
 
 const fontCacheById = new Map<string, Font>();
@@ -113,6 +134,42 @@ workerScope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           files: single.files as ExportFileEntry[],
           specRow: single.specRow as DieSpecRow,
           hasBreach: single.hasBreach,
+        },
+        Array.from(transfers),
+      );
+    } else if (msg.type === 'generateMoldFrame') {
+      const font = msg.fontBytes || fontCacheById.has(msg.fontId)
+        ? getOrParseFont(msg.fontId, msg.fontBytes)
+        : null;
+      const result: GeneratedMoldFrameResult = await generateMoldFrameGeometry(msg.project, font, {
+        detail: msg.detail,
+        dieVolumeMap: msg.dieVolumeMap,
+      });
+
+      const transfers = new Set<Transferable>();
+      attachDisplayBuffers(result.frameMesh, transfers);
+
+      workerScope.postMessage(
+        { type: 'generateMoldFrameResult', requestId: msg.requestId, result },
+        Array.from(transfers),
+      );
+    } else if (msg.type === 'exportMoldFrame') {
+      const font = msg.fontBytes || fontCacheById.has(msg.fontId)
+        ? getOrParseFont(msg.fontId, msg.fontBytes)
+        : null;
+      const res = await exportMoldFrameFiles(msg.project, font, msg.dieVolumeMap);
+
+      const transfers = new Set<Transferable>();
+      for (const file of res.files) {
+        addTransferable(transfers, file.bytes.buffer);
+      }
+
+      workerScope.postMessage(
+        {
+          type: 'exportMoldFrameResult',
+          requestId: msg.requestId,
+          files: res.files as ExportFileEntry[],
+          layout: res.layout as MoldLayoutSolution,
         },
         Array.from(transfers),
       );

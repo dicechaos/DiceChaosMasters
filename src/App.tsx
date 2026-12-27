@@ -178,6 +178,8 @@ export function App() {
         state.setViewportMode('xray');
       } else if (event.key === '4') {
         state.setViewportMode('supports');
+      } else if (event.key === '5') {
+        state.setViewportMode('mold');
       } else if (event.key === 'f' || event.key === 'F') {
         event.preventDefault();
         state.triggerCameraFit();

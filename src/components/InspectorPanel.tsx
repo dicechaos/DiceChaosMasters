@@ -1,5 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react';
-import { Download, Layers, ShieldCheck, Sliders, Trash2, Type } from 'lucide-react';
+import { Cylinder, Download, Layers, ShieldCheck, Sliders, Trash2, Type } from 'lucide-react';
 import {
   getDieInstanceLabel,
   getDieInstanceShortTag,
@@ -8,6 +8,7 @@ import {
 } from '../engine/presets';
 import { useDiceStore } from '../store/useDiceStore';
 import { BlanksTab } from './inspector/BlanksTab';
+import { MoldFrameTab } from './inspector/MoldFrameTab';
 import { ShapeTab } from './inspector/ShapeTab';
 import { SupportsTab } from './inspector/SupportsTab';
 import { TypographyTab } from './inspector/TypographyTab';
@@ -15,9 +16,10 @@ import type { DieSettings, InspectorTab } from '../types/dice';
 
 const TABS: Array<{ id: InspectorTab; label: string; icon: typeof Sliders }> = [
   { id: 'shape', label: 'Shape', icon: Sliders },
-  { id: 'typography', label: 'Fonts & SVG', icon: Type },
+  { id: 'typography', label: 'Fonts', icon: Type },
   { id: 'blanks', label: 'Blanks', icon: Layers },
   { id: 'export', label: 'Supports', icon: ShieldCheck },
+  { id: 'mold', label: 'Mold', icon: Cylinder },
 ];
 
 export function InspectorPanel() {
@@ -106,7 +108,7 @@ export function InspectorPanel() {
         })}
       </div>
 
-      {isGroupMode && (
+      {isGroupMode && project.activeTab !== 'mold' && (
         <div className="group-banner" role="region" aria-label="Active multi-die group selection">
           <div className="group-banner-top">
             <span className="group-banner-title">Group Editing ({selectedCount} Dice)</span>
@@ -172,6 +174,7 @@ export function InspectorPanel() {
         {project.activeTab === 'typography' && <TypographyTab {...sharedTabProps} />}
         {project.activeTab === 'blanks' && <BlanksTab {...sharedTabProps} />}
         {project.activeTab === 'export' && <SupportsTab />}
+        {project.activeTab === 'mold' && <MoldFrameTab />}
       </div>
     </aside>
   );

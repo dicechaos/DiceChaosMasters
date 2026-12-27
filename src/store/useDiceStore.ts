@@ -9,6 +9,7 @@ import {
 import {
   resolveDieTypography,
 } from '../engine/generator';
+import { solveMoldLayout } from '../engine/mold/moldLayout';
 import {
   BUNDLED_FONTS,
   DIE_DISPLAY_NAMES,
@@ -55,8 +56,13 @@ import type {
   FaceOverride,
   FontEntry,
   GeneratedDieResult,
+  GeneratedMoldFrameResult,
   InspectorTab,
   MeshDetailLevel,
+  MoldDiePlacementOverride,
+  MoldFrameConfig,
+  MoldKeyPreset,
+  MoldPreviewStage,
   ResinPreviewPreset,
   SetPresetId,
   SetTemplateId,
@@ -75,6 +81,8 @@ const RESIN_STORAGE_KEY = 'dcm-resin-preset';
 
 let activeGenToken = 0;
 let trayGenToken = 0;
+let moldGenToken = 0;
+let moldRebuildTimer: ReturnType<typeof setTimeout> | null = null;
 let trayBuildingIds = new Set<string>();
 let lastHistoryActionKey: string | null = null;
 let lastHistoryAt = 0;
@@ -452,6 +460,28 @@ export type StudioContextMenuTarget =
       clientY: number;
       openedViaKeyboard: boolean;
       seq: number;
+    }
+  | {
+      kind: 'mold-die';
+      dieId: string;
+      clientX: number;
+      clientY: number;
+      openedViaKeyboard: boolean;
+      seq: number;
+    }
+  | {
+      kind: 'mold-frame';
+      clientX: number;
+      clientY: number;
+      openedViaKeyboard: boolean;
+      seq: number;
+    }
+  | {
+      kind: 'mold-bed';
+      clientX: number;
+      clientY: number;
+      openedViaKeyboard: boolean;
+      seq: number;
     };
 
 export interface InspectorFocusRequest {
@@ -466,6 +496,14 @@ export interface DiceStoreState {
   trayResults: Partial<Record<string, GeneratedDieResult>>;
   isGenerating: boolean;
   generationError: string | null;
+  moldPreviewStage: MoldPreviewStage;
+  moldShowDice: boolean;
+  moldShowSilicone: boolean;
+  moldSelectedDieId: string | null;
+  moldResult: GeneratedMoldFrameResult | null;
+  isGeneratingMold: boolean;
+  moldError: string | null;
+  isExportingMold: boolean;
   selectedFaceId: string | null;
   multiSelectMode: boolean;
   preGroupViewportMode: ViewportMode;
@@ -551,6 +589,22 @@ export interface DiceStoreState {
     clientY: number,
     openedViaKeyboard?: boolean,
   ) => void;
+  openMoldDieContextMenu: (
+    dieId: string,
+    clientX: number,
+    clientY: number,
+    openedViaKeyboard?: boolean,
+  ) => void;
+  openMoldFrameContextMenu: (
+    clientX: number,
+    clientY: number,
+    openedViaKeyboard?: boolean,
+  ) => void;
+  openMoldBedContextMenu: (
+    clientX: number,
+    clientY: number,
+    openedViaKeyboard?: boolean,
+  ) => void;
   closeContextMenu: () => void;
   requestInspectorFocus: (target: InspectorFocusRequest['target']) => void;
   clearInspectorFocusRequest: () => void;
@@ -578,6 +632,21 @@ export interface DiceStoreState {
   updateBlanks: (patch: Partial<BlankConfig>) => void;
   updateSupports: (patch: Partial<SupportConfig>) => void;
   updateExportConfig: (patch: Partial<ExportConfig>) => void;
+  updateMoldFrame: (patch: Partial<MoldFrameConfig>, coalesceKey?: string | null) => void;
+  applyMoldKeyPreset: (preset: MoldKeyPreset) => void;
+  setMoldDiePlacement: (
+    dieId: string,
+    placement: MoldDiePlacementOverride,
+    commitHistory?: boolean,
+  ) => void;
+  resetSingleMoldDiePlacement: (dieId: string) => void;
+  resetMoldDiePlacements: () => void;
+  setMoldPreviewStage: (stage: MoldPreviewStage) => void;
+  setMoldShowDice: (show: boolean) => void;
+  setMoldShowSilicone: (show: boolean) => void;
+  setMoldSelectedDieId: (dieId: string | null) => void;
+  rebuildMoldFrame: () => Promise<void>;
+  exportMoldFrameOnly: () => Promise<void>;
 
   uploadFontFile: (file: File) => Promise<void>;
   uploadSvgFile: (file: File, assignToFaceId?: string | null) => Promise<string>;
@@ -693,11 +762,42 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     });
     scheduleAutoSaveIfNeeded();
 
-    if (regenMode === 'tray' || (regenMode === 'active' && nextProject.viewportMode === 'tray')) {
+    if (nextProject.viewportMode === 'mold' && regenMode !== 'none') {
+      void get().regenerateTray();
+      scheduleMoldRebuild(140);
+    } else if (
+      regenMode === 'tray' ||
+      (regenMode === 'active' && nextProject.viewportMode === 'tray')
+    ) {
       void get().regenerateTray();
     } else if (regenMode === 'active') {
       void get().regenerateActiveDie();
     }
+  };
+
+  const collectDieVolumeMap = (): Record<string, number> => {
+    const s = get();
+    const map: Record<string, number> = {};
+    for (const [id, res] of Object.entries(s.trayResults)) {
+      if (res && res.masterMesh.volumeMm3 > 0) {
+        map[id] = res.masterMesh.volumeMm3;
+      }
+    }
+    if (s.activeResult && s.activeResult.masterMesh.volumeMm3 > 0) {
+      map[s.activeResult.dieId] = s.activeResult.masterMesh.volumeMm3;
+    }
+    return map;
+  };
+
+  const scheduleMoldRebuild = (delayMs = 110) => {
+    if (moldRebuildTimer) {
+      clearTimeout(moldRebuildTimer);
+      moldRebuildTimer = null;
+    }
+    moldRebuildTimer = setTimeout(() => {
+      moldRebuildTimer = null;
+      void get().rebuildMoldFrame();
+    }, delayMs);
   };
 
   return {
@@ -707,6 +807,14 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     trayResults: {},
     isGenerating: false,
     generationError: null,
+    moldPreviewStage: 'base_pour',
+    moldShowDice: true,
+    moldShowSilicone: true,
+    moldSelectedDieId: null,
+    moldResult: null,
+    isGeneratingMold: false,
+    moldError: null,
+    isExportingMold: false,
     selectedFaceId: null,
     multiSelectMode: false,
     preGroupViewportMode: 'single',
@@ -1295,7 +1403,10 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
         preGroupViewportMode: s.project.selectedDice.length <= 1 ? mode : s.preGroupViewportMode,
         project: { ...s.project, viewportMode: mode },
       }));
-      if (mode === 'tray') {
+      if (mode === 'mold') {
+        void get().regenerateTray();
+        void get().rebuildMoldFrame();
+      } else if (mode === 'tray') {
         void get().regenerateTray();
       } else {
         void get().regenerateActiveDie();
@@ -1303,9 +1414,17 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     },
 
     setActiveTab: (tab) => {
+      const prevMode = get().project.viewportMode;
+      const nextMode = tab === 'mold' ? 'mold' : prevMode;
       set((s) => ({
-        project: { ...s.project, activeTab: tab },
+        project: { ...s.project, activeTab: tab, viewportMode: nextMode },
       }));
+      if (tab === 'mold' && prevMode !== 'mold') {
+        void get().regenerateTray();
+        void get().rebuildMoldFrame();
+      } else if (tab === 'mold' && !get().moldResult && !get().isGeneratingMold) {
+        void get().rebuildMoldFrame();
+      }
     },
 
     setSelectedFaceId: (faceId) =>
@@ -1631,6 +1750,46 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
           kind: 'all-faces',
           dieId,
           faceIds,
+          clientX,
+          clientY,
+          openedViaKeyboard,
+          seq: ++contextMenuSeq,
+        },
+      });
+    },
+
+    openMoldDieContextMenu: (dieId, clientX, clientY, openedViaKeyboard = false) => {
+      const s = get();
+      if (!(dieId in s.project.dice)) return;
+      set({
+        moldSelectedDieId: dieId,
+        contextMenu: {
+          kind: 'mold-die',
+          dieId,
+          clientX,
+          clientY,
+          openedViaKeyboard,
+          seq: ++contextMenuSeq,
+        },
+      });
+    },
+
+    openMoldFrameContextMenu: (clientX, clientY, openedViaKeyboard = false) => {
+      set({
+        contextMenu: {
+          kind: 'mold-frame',
+          clientX,
+          clientY,
+          openedViaKeyboard,
+          seq: ++contextMenuSeq,
+        },
+      });
+    },
+
+    openMoldBedContextMenu: (clientX, clientY, openedViaKeyboard = false) => {
+      set({
+        contextMenu: {
+          kind: 'mold-bed',
           clientX,
           clientY,
           openedViaKeyboard,
@@ -2163,7 +2322,10 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       });
       scheduleAutoSaveIfNeeded();
 
-      if (previous.viewportMode === 'tray') {
+      if (previous.viewportMode === 'mold') {
+        void get().regenerateTray();
+        void get().rebuildMoldFrame();
+      } else if (previous.viewportMode === 'tray') {
         void get().regenerateTray();
       } else {
         void get().regenerateActiveDie();
@@ -2207,7 +2369,10 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       });
       scheduleAutoSaveIfNeeded();
 
-      if (next.viewportMode === 'tray') {
+      if (next.viewportMode === 'mold') {
+        void get().regenerateTray();
+        void get().rebuildMoldFrame();
+      } else if (next.viewportMode === 'tray') {
         void get().regenerateTray();
       } else {
         void get().regenerateActiveDie();
@@ -2273,10 +2438,12 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       lastHistoryActionKey = null;
       ++activeGenToken;
       ++trayGenToken;
+      ++moldGenToken;
       trayBuildingIds.clear();
       dieGeometryCache.clear();
       diceWorkerClient.cancelQueuedByTag('active');
       diceWorkerClient.cancelQueuedByTag('tray');
+      diceWorkerClient.cancelQueuedByTag('mold');
       set({
         project: parsed,
         selectedFaceId: parsed.selectedFaceId ?? null,
@@ -2287,6 +2454,9 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
         inspectorFocusRequest: null,
         exportScope: 'enabled',
         trayResults: {},
+        moldResult: null,
+        moldSelectedDieId: null,
+        moldError: null,
         historyPast: [],
         historyFuture: [],
         canUndo: false,
@@ -2302,7 +2472,10 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
         setName: parsed.setName,
       });
 
-      if (parsed.viewportMode === 'tray') {
+      if (parsed.viewportMode === 'mold') {
+        void get().regenerateTray();
+        await get().rebuildMoldFrame();
+      } else if (parsed.viewportMode === 'tray') {
         await get().regenerateTray();
       } else {
         await get().regenerateActiveDie();
@@ -2322,10 +2495,12 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       lastHistoryActionKey = null;
       ++activeGenToken;
       ++trayGenToken;
+      ++moldGenToken;
       trayBuildingIds.clear();
       dieGeometryCache.clear();
       diceWorkerClient.cancelQueuedByTag('active');
       diceWorkerClient.cancelQueuedByTag('tray');
+      diceWorkerClient.cancelQueuedByTag('mold');
       set({
         project: next,
         selectedFaceId: null,
@@ -2336,6 +2511,9 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
         inspectorFocusRequest: null,
         exportScope: 'enabled',
         trayResults: {},
+        moldResult: null,
+        moldSelectedDieId: null,
+        moldError: null,
         historyPast: [],
         historyFuture: [],
         canUndo: false,
@@ -2495,9 +2673,13 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
     setExportModalOpen: (open) =>
       set((s) => {
         replaceExportBlobUrl();
+        const defaultScope: ExportScope =
+          s.project.viewportMode === 'mold' || s.project.activeTab === 'mold'
+            ? 'mold_only'
+            : 'enabled';
         return {
           exportModalOpen: open,
-          exportScope: open ? 'enabled' : s.exportScope,
+          exportScope: open ? defaultScope : s.exportScope,
           exportSummary: open ? null : s.exportSummary,
           exportError: open ? null : s.exportError,
         };
@@ -2538,6 +2720,102 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
       });
 
       try {
+        if (exportScope === 'mold_only') {
+          const fontEntry = findFontEntryById(
+            project.typography.activeFontId,
+            project,
+            systemFonts,
+          );
+          set({
+            exportProgress: {
+              currentStep: 0,
+              totalSteps: 2,
+              label: 'Building watertight push-through mold frame…',
+            },
+          });
+          const fontAb = await loadFontArrayBuffer(fontEntry);
+          if (exportRunSeq !== myRun) return;
+
+          const moldRes = await diceWorkerClient.exportMoldFrame(
+            project,
+            fontEntry.id,
+            fontAb,
+            collectDieVolumeMap(),
+          );
+          if (exportRunSeq !== myRun) return;
+
+          if (moldRes.files.length === 0) {
+            throw new Error('Select at least one output format for the Mold Frame.');
+          }
+
+          set({
+            exportProgress: {
+              currentStep: 2,
+              totalSteps: 2,
+              label:
+                moldRes.files.length === 1
+                  ? 'Saving Mold Frame file…'
+                  : 'Packaging Mold Frame bundle…',
+            },
+          });
+
+          if (moldRes.files.length === 1) {
+            const single = moldRes.files[0];
+            const singleName = single.relativePath.split('/').pop()!;
+            const lower = singleName.toLowerCase();
+            const mimeType = lower.endsWith('.3mf')
+              ? 'model/3mf'
+              : lower.endsWith('.svg')
+                ? 'image/svg+xml'
+                : 'application/octet-stream';
+            const saved = await saveBytesFile(singleName, single.bytes, mimeType);
+            if (exportRunSeq !== myRun) return;
+            const downloadUrl =
+              saved && !isDesktopRuntime()
+                ? replaceExportBlobUrl(single.bytes, mimeType)
+                : undefined;
+            set({
+              isExporting: false,
+              exportProgress: null,
+              exportSummary: saved
+                ? {
+                    fileCount: 1,
+                    destinationLabel: singleName,
+                    breachedDice: [],
+                    downloadUrl,
+                    downloadFilename: downloadUrl ? singleName : undefined,
+                  }
+                : null,
+              statusMessage: saved ? `Saved ${singleName}` : 'Export canceled.',
+            });
+            return;
+          }
+
+          const safeFolder =
+            (project.setName.trim() || 'DiceChaosExport').replace(/[^a-zA-Z0-9._-]+/g, '_') +
+            '_MoldFrame';
+          const result = await exportBundleToDisk(
+            safeFolder,
+            moldRes.files.map((f) => ({ relativePath: f.relativePath, bytes: f.bytes })),
+          );
+          if (exportRunSeq !== myRun) return;
+
+          const downloadUrl = replaceExportBlobUrl(result.downloadBytes, result.mimeType);
+          set({
+            isExporting: false,
+            exportProgress: null,
+            exportSummary: {
+              fileCount: moldRes.files.length,
+              destinationLabel: result.message,
+              breachedDice: [],
+              downloadUrl,
+              downloadFilename: result.downloadFilename,
+            },
+            statusMessage: result.message,
+          });
+          return;
+        }
+
         const order = getProjectDieOrder(project);
         const targetDice =
           exportScope === 'selected'
@@ -2564,6 +2842,7 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
             }
           },
           targetDice,
+          collectDieVolumeMap(),
         );
         if (exportRunSeq !== myRun) return;
 
@@ -2648,6 +2927,274 @@ export const useDiceStore = create<DiceStoreState>((set, get) => {
           isExporting: false,
           exportProgress: null,
           exportError: msg,
+        });
+      }
+    },
+
+    updateMoldFrame: (patch, coalesceKey = null) => {
+      const s = get();
+      const nextMold: MoldFrameConfig = {
+        ...s.project.moldFrame,
+        ...patch,
+      };
+      // Reset manual die placement overrides when housing shape changes so dice auto-pack cleanly
+      if (patch.housingShape && patch.housingShape !== s.project.moldFrame.housingShape) {
+        nextMold.diePlacements = {};
+      }
+      const nextProject: DiceProjectState = {
+        ...s.project,
+        moldFrame: nextMold,
+      };
+      commitProjectMutation(
+        nextProject,
+        coalesceKey === null ? null : `mold:${coalesceKey}`,
+        'none',
+      );
+      const nonMeshKeys = new Set<keyof MoldFrameConfig>([
+        'includeInBatchExport',
+        'includeTapeGuideSvg',
+        'siliconeDensityGPerMl',
+        'pressurePotPreset',
+        'customPotDiameterMm',
+      ]);
+      const needsMeshRebuild = (Object.keys(patch) as Array<keyof MoldFrameConfig>).some(
+        (k) => !nonMeshKeys.has(k),
+      );
+      if (
+        needsMeshRebuild &&
+        (nextProject.viewportMode === 'mold' || nextProject.activeTab === 'mold')
+      ) {
+        scheduleMoldRebuild(coalesceKey ? 120 : 40);
+      }
+    },
+
+    applyMoldKeyPreset: (preset) => {
+      if (preset === 'pro_sop') {
+        get().updateMoldFrame({
+          keyPreset: 'pro_sop',
+          enableLockRing: true,
+          lockRingWidthMm: 4.0,
+          lockRingHeightMm: 6.5,
+          keyProtrusionMm: 4.0,
+          keyDepthMm: 5.5,
+          keyTaperDeg: 45,
+          enableResinReliefVents: true,
+          enableAlignmentIndex: true,
+        });
+      } else if (preset === 'v2_asymmetric') {
+        get().updateMoldFrame({
+          keyPreset: 'v2_asymmetric',
+          enableLockRing: true,
+          lockRingWidthMm: 6.5,
+          lockRingHeightMm: 10.5,
+          keyProtrusionMm: 5.5,
+          keyDepthMm: 8.5,
+          keyTaperDeg: 45,
+          enableResinReliefVents: false,
+        });
+      } else {
+        get().updateMoldFrame({ keyPreset: preset });
+      }
+    },
+
+    setMoldDiePlacement: (dieId, placement, commitHistory = false) => {
+      const s = get();
+      const nextMold: MoldFrameConfig = {
+        ...s.project.moldFrame,
+        diePlacements: {
+          ...s.project.moldFrame.diePlacements,
+          [dieId]: {
+            xMm: Math.round(placement.xMm * 20) / 20,
+            yMm: Math.round(placement.yMm * 20) / 20,
+            rotationDeg: ((placement.rotationDeg % 360) + 360) % 360,
+          },
+        },
+      };
+      const nextProject: DiceProjectState = {
+        ...s.project,
+        moldFrame: nextMold,
+      };
+
+      const checkAutoFitDimensionsChanged = (): boolean => {
+        if (nextMold.sizingMode !== 'auto_fit') return false;
+        const prevLayout = s.moldResult?.layout;
+        if (!prevLayout) return true;
+        const nextLayout = solveMoldLayout(nextProject, collectDieVolumeMap());
+        return (
+          Math.abs(nextLayout.outerDiameterMm - prevLayout.outerDiameterMm) > 0.05 ||
+          Math.abs(nextLayout.outerWidthMm - prevLayout.outerWidthMm) > 0.05 ||
+          Math.abs(nextLayout.outerDepthMm - prevLayout.outerDepthMm) > 0.05 ||
+          Math.abs(nextLayout.totalHeightMm - prevLayout.totalHeightMm) > 0.05
+        );
+      };
+
+      if (commitHistory) {
+        commitProjectMutation(nextProject, `mold-place:${dieId}`, 'none');
+        if (checkAutoFitDimensionsChanged()) {
+          scheduleMoldRebuild(40);
+        }
+      } else {
+        set({ project: nextProject, isDirty: true });
+      }
+    },
+
+    resetSingleMoldDiePlacement: (dieId) => {
+      const s = get();
+      if (!(dieId in s.project.moldFrame.diePlacements)) return;
+      const nextPlacements = { ...s.project.moldFrame.diePlacements };
+      delete nextPlacements[dieId];
+      const nextProject: DiceProjectState = {
+        ...s.project,
+        moldFrame: {
+          ...s.project.moldFrame,
+          diePlacements: nextPlacements,
+        },
+      };
+      commitProjectMutation(nextProject, null, 'none');
+      const prevLayout = s.moldResult?.layout;
+      if (nextProject.moldFrame.sizingMode === 'auto_fit') {
+        const nextLayout = solveMoldLayout(nextProject, collectDieVolumeMap());
+        if (
+          !prevLayout ||
+          Math.abs(nextLayout.outerDiameterMm - prevLayout.outerDiameterMm) > 0.05 ||
+          Math.abs(nextLayout.outerWidthMm - prevLayout.outerWidthMm) > 0.05 ||
+          Math.abs(nextLayout.outerDepthMm - prevLayout.outerDepthMm) > 0.05 ||
+          Math.abs(nextLayout.totalHeightMm - prevLayout.totalHeightMm) > 0.05
+        ) {
+          scheduleMoldRebuild(30);
+        }
+      }
+      const dieObj = nextProject.dice[dieId];
+      set({
+        statusMessage: `Reset ${dieObj ? getDieInstanceShortTag(dieObj, nextProject) : dieId.toUpperCase()} to auto-pack position.`,
+      });
+    },
+
+    resetMoldDiePlacements: () => {
+      const s = get();
+      const nextProject: DiceProjectState = {
+        ...s.project,
+        moldFrame: {
+          ...s.project.moldFrame,
+          diePlacements: {},
+        },
+      };
+      commitProjectMutation(nextProject, null, 'none');
+      set({
+        moldSelectedDieId: null,
+        statusMessage: 'Auto-packed dice layout inside mold frame.',
+      });
+      scheduleMoldRebuild(20);
+    },
+
+    setMoldPreviewStage: (stage) => set({ moldPreviewStage: stage }),
+    setMoldShowDice: (show) => set({ moldShowDice: show }),
+    setMoldShowSilicone: (show) => set({ moldShowSilicone: show }),
+    setMoldSelectedDieId: (dieId) => set({ moldSelectedDieId: dieId }),
+
+    rebuildMoldFrame: async () => {
+      const token = ++moldGenToken;
+      diceWorkerClient.cancelQueuedByTag('mold');
+      const { project, systemFonts } = get();
+      const fontEntry = findFontEntryById(project.typography.activeFontId, project, systemFonts);
+
+      set({
+        isGeneratingMold: true,
+        moldError: null,
+      });
+
+      try {
+        const fontAb = await loadFontArrayBuffer(fontEntry);
+        if (token !== moldGenToken) return;
+
+        const dieVolumeMap = collectDieVolumeMap();
+        const hasHeavyBranding =
+          (project.moldFrame.enableOuterSvg && project.moldFrame.outerSvgCount > 0) ||
+          project.moldFrame.enableOuterLabel;
+
+        // Fast preview pass first when cylindrical SVG/text embossing is active, then full refinement
+        if (hasHeavyBranding) {
+          const previewRes = await diceWorkerClient.generateMoldFrame(
+            project,
+            fontEntry.id,
+            fontAb,
+            { detail: 'preview', dieVolumeMap },
+          );
+          if (token !== moldGenToken) return;
+          set({
+            moldResult: previewRes,
+            moldError: null,
+          });
+        }
+
+        const fullRes = await diceWorkerClient.generateMoldFrame(
+          project,
+          fontEntry.id,
+          fontAb,
+          { detail: 'full', dieVolumeMap },
+        );
+        if (token !== moldGenToken) return;
+
+        const isRound =
+          fullRes.layout.housingShape === 'round_cylinder' ||
+          fullRes.layout.housingShape === 'single_die_cup';
+        const dimStr = isRound
+          ? `Ø${fullRes.layout.outerDiameterMm.toFixed(0)} × ${fullRes.layout.totalHeightMm.toFixed(1)} mm`
+          : `${fullRes.layout.outerWidthMm.toFixed(0)}×${fullRes.layout.outerDepthMm.toFixed(0)} × ${fullRes.layout.totalHeightMm.toFixed(1)} mm`;
+
+        set({
+          moldResult: fullRes,
+          isGeneratingMold: false,
+          moldError: null,
+          statusMessage: `Mold frame ready (${dimStr}, ${fullRes.frameMesh.triangleCount.toLocaleString()} tris, ${fullRes.layout.silicone.totalG.toFixed(0)} g silicone)`,
+        });
+      } catch (err) {
+        if (token !== moldGenToken || isCancelledWorkerError(err)) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        set({
+          isGeneratingMold: false,
+          moldError: msg,
+          statusMessage: `Mold frame build warning: ${msg}`,
+        });
+      }
+    },
+
+    exportMoldFrameOnly: async () => {
+      const { project, systemFonts } = get();
+      const fontEntry = findFontEntryById(project.typography.activeFontId, project, systemFonts);
+      set({
+        isExportingMold: true,
+        moldError: null,
+        statusMessage: 'Generating watertight print-ready Mold Frame…',
+      });
+      try {
+        const fontAb = await loadFontArrayBuffer(fontEntry);
+        const res = await diceWorkerClient.exportMoldFrame(
+          project,
+          fontEntry.id,
+          fontAb,
+          collectDieVolumeMap(),
+        );
+        const safeFolder =
+          (project.setName.trim() || 'DiceChaosSet').replace(/[^a-zA-Z0-9._-]+/g, '_') +
+          '_MoldFrame';
+        const out = await exportBundleToDisk(
+          safeFolder,
+          res.files.map((f) => ({ relativePath: f.relativePath, bytes: f.bytes })),
+        );
+        set({
+          isExportingMold: false,
+          statusMessage: `Mold Frame exported: ${out.message}`,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set({
+          isExportingMold: false,
+          moldError: msg === 'Export canceled by user.' ? null : msg,
+          statusMessage:
+            msg === 'Export canceled by user.'
+              ? 'Mold frame export canceled.'
+              : `Mold frame export failed: ${msg}`,
         });
       }
     },

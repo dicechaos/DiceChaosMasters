@@ -2,7 +2,9 @@ import type {
   DiceProjectState,
   ExportFileEntry,
   GeneratedDieResult,
+  GeneratedMoldFrameResult,
   MeshDetailLevel,
+  MoldLayoutSolution,
 } from '../types/dice';
 import {
   buildExportDiePlans,
@@ -11,7 +13,7 @@ import {
 } from './exporters/batchExporter';
 import { generateCaliperSpecSheet, type DieSpecRow } from './exporters/specSheetGenerator';
 
-export type WorkerJobTag = 'active' | 'tray' | 'export';
+export type WorkerJobTag = 'active' | 'tray' | 'export' | 'mold';
 
 interface QueuedTask {
   requestId: number;
@@ -114,6 +116,15 @@ class DiceWorkerClient {
           files: data.files as ExportFileEntry[],
           specRow: data.specRow as DieSpecRow,
           hasBreach: Boolean(data.hasBreach),
+        });
+      } else if (data.type === 'generateMoldFrameResult') {
+        if (confirmedFontId) slot.knownFonts.add(confirmedFontId);
+        task.resolve(data.result as GeneratedMoldFrameResult);
+      } else if (data.type === 'exportMoldFrameResult') {
+        if (confirmedFontId) slot.knownFonts.add(confirmedFontId);
+        task.resolve({
+          files: data.files as ExportFileEntry[],
+          layout: data.layout as MoldLayoutSolution,
         });
       }
 
@@ -243,15 +254,69 @@ class DiceWorkerClient {
     });
   }
 
+  generateMoldFrame(
+    project: DiceProjectState,
+    fontId: string,
+    fontBytes: ArrayBuffer,
+    options: { detail?: MeshDetailLevel; dieVolumeMap?: Record<string, number> } = {},
+  ): Promise<GeneratedMoldFrameResult> {
+    const detail: MeshDetailLevel = options.detail ?? 'full';
+    return this.enqueueWithId<GeneratedMoldFrameResult>({
+      tag: 'mold',
+      priority: 12,
+      fontId,
+      fontBytes,
+      buildPayload: (requestId, fontSlice) => ({
+        message: {
+          type: 'generateMoldFrame',
+          requestId,
+          project,
+          fontId,
+          fontBytes: fontSlice,
+          detail,
+          dieVolumeMap: options.dieVolumeMap,
+        },
+        transfers: fontSlice ? [fontSlice] : [],
+      }),
+    });
+  }
+
+  exportMoldFrame(
+    project: DiceProjectState,
+    fontId: string,
+    fontBytes: ArrayBuffer,
+    dieVolumeMap?: Record<string, number>,
+  ): Promise<{ files: ExportFileEntry[]; layout: MoldLayoutSolution }> {
+    return this.enqueueWithId<{ files: ExportFileEntry[]; layout: MoldLayoutSolution }>({
+      tag: 'export',
+      priority: 20,
+      fontId,
+      fontBytes,
+      buildPayload: (requestId, fontSlice) => ({
+        message: {
+          type: 'exportMoldFrame',
+          requestId,
+          project,
+          fontId,
+          fontBytes: fontSlice,
+          dieVolumeMap,
+        },
+        transfers: fontSlice ? [fontSlice] : [],
+      }),
+    });
+  }
+
   async exportBatch(
     project: DiceProjectState,
     fontsByIdBytes: Record<string, ArrayBuffer>,
     fontNamesById: Record<string, string>,
     onProgress?: (info: BatchProgressInfo) => void,
     targetDice?: string[],
+    dieVolumeMap?: Record<string, number>,
   ): Promise<{ files: ExportFileEntry[]; specMarkdown: string; breachedDice: string[] }> {
     const plans = buildExportDiePlans(project, targetDice);
-    const totalSteps = plans.length + 1;
+    const includeMold = Boolean(project.moldFrame?.includeInBatchExport);
+    const totalSteps = plans.length + (includeMold ? 2 : 1);
     let completed = 0;
 
     const fallbackFontId = project.typography.activeFontId;
@@ -305,7 +370,19 @@ class DiceWorkerClient {
       });
     });
 
-    const settled = await Promise.all(perDiePromises);
+    const moldPromise = includeMold
+      ? this.exportMoldFrame(project, fallbackFontId, fallbackBytes, dieVolumeMap).then((mRes) => {
+          completed += 1;
+          onProgress?.({
+            currentStep: completed,
+            totalSteps,
+            label: 'Finished Push-Through Mold Frame & 1:1 Tape Guide…',
+          });
+          return mRes;
+        })
+      : Promise.resolve(null);
+
+    const [settled, moldRes] = await Promise.all([Promise.all(perDiePromises), moldPromise]);
 
     const files: ExportFileEntry[] = [];
     const specRows: DieSpecRow[] = [];
@@ -317,13 +394,22 @@ class DiceWorkerClient {
       if (res.hasBreach) breachedDice.push(plan.shortTag);
     }
 
+    if (moldRes) {
+      files.push(...moldRes.files);
+    }
+
     onProgress?.({
       currentStep: totalSteps,
       totalSteps,
       label: 'Writing Caliper Specs & packaging...',
     });
 
-    const specMarkdown = generateCaliperSpecSheet(project, fallbackFontName, specRows);
+    const specMarkdown = generateCaliperSpecSheet(
+      project,
+      fallbackFontName,
+      specRows,
+      moldRes?.layout ?? null,
+    );
     if (project.exportConfig.exportSpecSheet) {
       files.push({
         relativePath: 'Caliper_Specs.md',

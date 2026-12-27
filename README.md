@@ -5,7 +5,7 @@
 <h1 align="center">Dice Chaos Masters</h1>
 
 <p align="center">
-  <strong>Free Offline Parametric 3D Polyhedral Dice Master, Matched Insert Blank &amp; MSLA Support Studio</strong>
+  <strong>Free Offline Parametric 3D Polyhedral Dice Master, Matched Insert Blank, Push-Through Mold Frame &amp; MSLA Support Studio</strong>
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 
 ---
 
-**Dice Chaos Masters** is a free, open-source (**GPL-3.0**), local-first parametric CAD studio built by **[Dice Chaos](https://dicechaos.com)** for handmade dicemakers, 3D printer tinkerers, and resin casters. Design watertight polyhedral master sets (`D2` through `D20`), automatically paired **insert blanks** calculated to exact caliper clearance, and automated **point-down MSLA resin supports** in one self-contained desktop studio—with custom typography, `.svg` face emblems, zero accounts, and zero subscriptions.
+**Dice Chaos Masters** is a free, open-source (**GPL-3.0**), local-first parametric CAD studio built by **[Dice Chaos](https://dicechaos.com)** for handmade dicemakers, 3D printer tinkerers, and resin casters. Design watertight polyhedral master sets (`D2` through `D20`), automatically paired **insert blanks** calculated to exact caliper clearance, watertight **push-through silicone mold frames**, and automated **point-down MSLA resin supports** in one self-contained desktop studio—with custom typography, `.svg` face emblems, zero accounts, and zero subscriptions.
 
 > **Part of the Dice Chaos Tabletop Suite:** Built side-by-side with **[Dice Chaos Maps](https://github.com/dicechaos/DiceChaosMaps)** (offline TTRPG battlemap & world atlas cartography studio with real-time 2D lighting and true 1-inch TV / `.dd2vtt` export), **[Dice Chaos Connections](https://github.com/dicechaos/DiceChaosConnections)** (offline campaign mind-map, conspiracy board & 2nd-screen lore display), and **[Dice Chaos Display](https://github.com/dicechaos/DiceChaosDisplay)** (4K/8K tabletop TV battlemap display with true 1-inch physical miniature calibration). Craft your custom dice masters at **[dicechaos.com](https://dicechaos.com)** with *Masters*, organize your world in *Connections*, draw multi-story maps & atlases in *Maps*, and roll real physical resin sets under your miniatures in *Display*. Found a bug or have a feature request? [Open an issue on GitHub](https://github.com/dicechaos/DiceChaosMasters/issues).
 
@@ -54,16 +54,16 @@
 
 ## Download & Install
 
-Grab the latest **Public Beta (`v1.0.0-beta.6`)** installers or portable packages from **[GitHub Releases](https://github.com/dicechaos/DiceChaosMasters/releases)**:
+Grab the latest **Public Beta (`v1.0.0-beta.7`)** installers or portable packages from **[GitHub Releases](https://github.com/dicechaos/DiceChaosMasters/releases)**:
 
 - **Windows (x64):**
-  - `dice-chaos-masters-1.0.0-beta.6-setup.exe` *(NSIS installer with Start Menu, Desktop shortcuts & built-in GitHub auto-updates)*
-  - `dice-chaos-masters-1.0.0-beta.6-win-x64-portable.zip` *(Extract anywhere and run `DiceChaosMasters.exe`)*
+  - `dice-chaos-masters-1.0.0-beta.7-setup.exe` *(NSIS installer with Start Menu, Desktop shortcuts & built-in GitHub auto-updates)*
+  - `dice-chaos-masters-1.0.0-beta.7-win-x64-portable.zip` *(Extract anywhere and run `DiceChaosMasters.exe`)*
 - **macOS (Apple Silicon & Intel):**
-  - `dice-chaos-masters-1.0.0-beta.6-arm64.dmg` / `dice-chaos-masters-1.0.0-beta.6-x64.dmg` *(Disk image installers)*
-  - `dice-chaos-masters-1.0.0-beta.6-mac-arm64.zip` / `dice-chaos-masters-1.0.0-beta.6-mac-x64.zip` *(Portable macOS bundles)*
+  - `dice-chaos-masters-1.0.0-beta.7-arm64.dmg` / `dice-chaos-masters-1.0.0-beta.7-x64.dmg` *(Disk image installers)*
+  - `dice-chaos-masters-1.0.0-beta.7-mac-arm64.zip` / `dice-chaos-masters-1.0.0-beta.7-mac-x64.zip` *(Portable macOS bundles)*
 - **Linux (x64):**
-  - `dice-chaos-masters-1.0.0-beta.6.AppImage` *(Portable AppImage with built-in GitHub auto-updates)* or `dice-chaos-masters_1.0.0-beta.6_amd64.deb`
+  - `dice-chaos-masters-1.0.0-beta.7.AppImage` *(Portable AppImage with built-in GitHub auto-updates)* or `dice-chaos-masters_1.0.0-beta.7_amd64.deb`
 
 > **Windows SmartScreen / macOS Gatekeeper Note:** Because Public Beta builds are not yet signed with a commercial EV certificate:
 > - **Windows:** If *"Windows protected your PC"* appears on first launch, click **More info** -> **Run anyway**.
@@ -94,7 +94,14 @@ Grab the latest **Public Beta (`v1.0.0-beta.6`)** installers or portable package
 
 ### Point-Down MSLA Resin Supports & Batch Mold-Ready Export
 - **Automated Point-Down Supports:** Generates point-down fin and edge-bumper support structures grounded cleanly at `Z = 0` for sharp-edge MSLA resin printing.
-- **1-Click Production Bundle:** Exports organized `Masters/`, `Blanks/`, and a generated `Caliper_Specs.md` manufacturing summary sheet, plus self-contained `.dcproj` studio project files.
+- **1-Click Production Bundle:** Exports organized `Masters/`, `Blanks/`, `MoldFrame/`, and a generated `Caliper_Specs.md` manufacturing summary sheet, plus self-contained `.dcproj` studio project files.
+
+### Parametric Push-Through Mold Frame Studio & 1:1 Tape Guide
+- **3 Parametric Housing Styles:** Build watertight *Round Push-Through Cylinder*, *Rounded Rectangle Slab*, and *Single-Die Mini-Mold Cup* housings with `Auto-Fit Set` + `Manual Size`, rendered and exported at true `1.00×` mm (independent of master resin shrinkage) oriented flat with keys down at `Z = 0` for support-free printing.
+- **Pro Cap-Mold SOP Default + 4 Presets:** Defaults to `Pro Cap-Mold SOP (Beveled Moat · Smooth Domes)` featuring a compact `45°` beveled perimeter lock-ring, smooth asymmetric multi-slice tapered domes (`90°` Twin / `208°` / `325°`), 4 radial resin-escape relief notches stopping safely inside the glass-smooth inner cylinder wall, and an outer `90°` visual master-key index rib—plus selectable `V2 Classic (Chevron · Square · Wing)`, `Tapered Dimples`, `4-Corner Keys`, and `None`.
+- **3-Stage 3D Pour Preview, Zero-Lag Tape Bed & Context Menus:** Inspect `1. Base Pour`, `2. Flip & Cap`, and `3. Print Bed`, arrange all 12 dice shapes seated flat on `Z = 0` (`Highest`, `Lowest`, `Flattest`, `Stand D2 Coins on Edge`) with smooth imperative GPU dragging, instant collision rings, `Auto-Pack`, and stationary right-click menus for Seated Dice, Mold Frame Housing, and Tape Bed.
+- **Outer-Wall Branding, Silicone Calculator & Pressure Pot Guard:** Emboss or deboss `.svg` emblems (`0`/`1`/`2`/`4` sides) and Set Name labels onto the cylindrical outer wall with outer pour-level witness bands, live displaced Base + Cap silicone (`mL` / `g` / `1:1` Part A+B) physics, and `2.5 gal` / `5 gal` / `Custom` Pressure Pot clearance checks.
+- **Standalone `Mold Frame Only` Export & 1:1 SVG Tape Placement Guide:** Export a bare `.STL`, `.3MF`, and true-millimeter printable `.svg` tape layout sheet (complete with a `50.00 mm` caliper scale verification bar) directly from **Export (`Ctrl+E`)**, or bundle into `MoldFrame/` alongside `Masters/`, `Blanks/`, and `Caliper_Specs.md`.
 
 ### Suite-Aligned Studio Ergonomics
 - **Midnight-Sapphire Dark & Daylight Light Themes:** Matches the Dice Chaos Suite palette via adaptive `light-dark()` tokens with automatic system preference sync.
@@ -113,9 +120,9 @@ Grab the latest **Public Beta (`v1.0.0-beta.6`)** installers or portable package
 | **`Ctrl + O`** | Open `.dcproj` archive |
 | **`Ctrl + E`** | Open Batch Export dialog |
 | **`Ctrl + A`** / **`Shift + Click`** | Multi-die group selection (`Esc` collapses to Single) |
-| **`Right-Click`** / **`Shift + F10`** | Die, Face & `Faces: All` context menu |
+| **`Right-Click`** / **`Shift + F10`** | Die, Face, `Faces: All` & Mold Frame context menus |
 | **`Delete`** | Remove selected dice (with confirmation dialog) |
-| **`1`** / **`2`** / **`3`** / **`4`** | Single Die / Full Tray / Insert X-Ray / Supports |
+| **`1`** / **`2`** / **`3`** / **`4`** / **`5`** | Single Die / Full Tray / Insert X-Ray / Supports / Mold Frame |
 | **`F`** | Fit & reset 3D camera |
 | **`\`** | Toggle unobstructed Focus Mode |
 | **`?`** or **`F1`** | Open Shortcuts & Dice Chaos Suite guide |
@@ -163,4 +170,4 @@ npm run build:linux   # Linux (.AppImage & .deb)
 - **Companion Campaign & Conspiracy Studio:** [Dice Chaos Connections](https://github.com/dicechaos/DiceChaosConnections)
 - **Companion 4K/8K TV Battlemap Studio:** [Dice Chaos Display](https://github.com/dicechaos/DiceChaosDisplay)
 - **Bug Reports & Feature Requests:** [GitHub Issues](https://github.com/dicechaos/DiceChaosMasters/issues)
-- **License:** Source code is licensed under **GNU General Public License v3.0 (GPL-3.0)** — Copyright © 2026 dicechaos (Gus). See [LICENSE](./LICENSE). All 50 bundled fonts under `public/fonts/` remain under the **SIL Open Font License 1.1** (see [FONT_LICENSES.md](./public/fonts/FONT_LICENSES.md) and each companion `*-OFL.txt` file). Dice masters, insert blanks, and `.stl` / `.3mf` exports you create with Dice Chaos Masters belong **100% to you** for personal or commercial use.
+- **License:** Source code is licensed under **GNU General Public License v3.0 (GPL-3.0)** — Copyright © 2026 dicechaos (Gus). See [LICENSE](./LICENSE). All 50 bundled fonts under `public/fonts/` remain under the **SIL Open Font License 1.1** (see [FONT_LICENSES.md](./public/fonts/FONT_LICENSES.md) and each companion `*-OFL.txt` file). Dice masters, insert blanks, mold frames, and `.stl` / `.3mf` / `.svg` exports you create with Dice Chaos Masters belong **100% to you** for personal or commercial use.
